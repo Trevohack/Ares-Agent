@@ -3,7 +3,7 @@ requires = ["setuptools==80.9.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ares-agent"
+name = "ares-coding-agent"
 version = "0.10.1"
 description = "Project-first multi-model development agent for the terminal"
 readme = "README.md"
