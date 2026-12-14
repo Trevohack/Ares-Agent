@@ -11,7 +11,7 @@
   Coordinate specialist agents, route tasks across model providers, maintain project context, and review code changes through one terminal-based workflow.
 </p>
 
-<p align="center">   v0.10.1 · MIT License </p>
+<p align="center">   v0.10.2 · MIT License </p>
 
 <p align="center">   <a href="#install">Install</a> ·   <a href="#why-ares">Features</a> ·   <a href="#connect-your-models">Models</a> ·   <a href="#commands">Commands</a> ·   <a href="#terminal-preview">Preview</a> </p>
 

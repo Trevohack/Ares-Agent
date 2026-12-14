@@ -15,11 +15,15 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 
 from .apps import SCHEMA as APP_SCHEMA
+from .hive.bus import HIVE_BUS_SCHEMA
+from .hive.journal import HIVE_JOURNAL_SCHEMA, MissionJournalService, render_uptonow
+from .hive.learning import HIVE_LEARNING_SCHEMA
 from .learning import SCHEMA, brief
 from .plugins import SCHEMA as PLUGIN_SCHEMA
 from .plugins import migrate as migrate_plugins
 from .security import PRIVATE_DIRECTORIES, clean, digest
 from .settings import DEFAULT_RUN_SECONDS
+from .skills import SCHEMA as SKILL_SCHEMA
 from .worklog import (
     REFERENCE,
     cold_entry,
@@ -100,6 +104,10 @@ class Store:
             conn.executescript(PLUGIN_SCHEMA)
             migrate_plugins(conn)
             conn.executescript(APP_SCHEMA)
+            conn.executescript(SKILL_SCHEMA)
+            conn.executescript(HIVE_JOURNAL_SCHEMA)
+            conn.executescript(HIVE_BUS_SCHEMA)
+            conn.executescript(HIVE_LEARNING_SCHEMA)
 
     @contextmanager
     def connect(self):
@@ -116,7 +124,7 @@ class Store:
             raise ValueError("Invalid project ID")
         return self.home / "projects" / pid
 
-    def create(self, root, prompt, title, plan, category, cfg, strategy, *, parent_project=None, apps=(), assignments=None):
+    def create(self, root, prompt, title, plan, category, cfg, strategy, *, parent_project=None, apps=(), assignments=None, hive_meta=None):
         from .memory import project_context
 
         root = Path(root).resolve()
@@ -165,6 +173,7 @@ class Store:
             "seconds": cfg.seconds,
             "time_scope": "run" if cfg.seconds == DEFAULT_RUN_SECONDS else "mission",
             "elapsed": 0.0,
+            "hive": hive_meta if hive_meta is not None else {},
         }
         if parent_project:
             parent, workspace, _ = self.get(parent_project)
@@ -218,7 +227,8 @@ class Store:
             )
         return state
 
-    def mutate(self, pid, kind, role, body, fn=None, export=True):
+    def mutate(self, pid, kind, role, body, fn=None, export=True, *, persist=None):
+        """Commit state, event and optional related database rows together."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT state,workspace FROM projects WHERE id=?", (pid,)).fetchone()
@@ -233,6 +243,13 @@ class Store:
             previous = dict(state["changes"]) if record or export else {}
             if fn:
                 fn(state)
+            if persist:
+                persist(db)
+            from .hive.workers import sync_workers
+            from .recovery import sync_lifecycle
+
+            sync_lifecycle(state, kind, role, body)
+            sync_workers(state)
             state["updated"] = time.time()
             db.execute("UPDATE projects SET state=? WHERE id=?", (json.dumps(state), pid))
             seq = self.event(db, pid, kind, role, body)
@@ -242,7 +259,11 @@ class Store:
                     "UPDATE failure_cases SET remedy=? WHERE pid=? AND role IN (?,?) AND remedy=''",
                     (brief(body, 180) or "Task completed", pid, role, repair_for),
                 )
-            if state["phase"] == "complete" and kind == "checkpoint.saved":
+            if (
+                state["phase"] == "complete" and kind == "checkpoint.saved"
+                and state.get("verification", {}).get("status") == "passed"
+                and state.get("verification", {}).get("level") == "runtime"
+            ):
                 db.execute("UPDATE failure_cases SET verified=1 WHERE pid=? AND remedy<>''", (pid,))
             if record and state["tasks"][role]["state"] == "complete":
                 from .token_config import load_token_policy
@@ -268,6 +289,18 @@ class Store:
             if not row:
                 raise ValueError("Unknown project")
             return self.decode_state(db, pid, row["state"]), Path(row["workspace"]), row["original"]
+
+    def worker_controls(self, pid):
+        """Read the scheduler controls without deserializing staged files or provider history."""
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT json_extract(state,'$.stop'), json_extract(state,'$.holds'),
+                          json_extract(state,'$.hive.max_workers'), json_extract(state,'$.hive.topology')
+                     FROM projects WHERE id=?""", (pid,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Unknown project")
+        return bool(row[0]), tuple(json.loads(row[1] or "[]")), row[2], row[3]
 
     def history(self, workspace, query=""):
         with self.connect() as db:
@@ -363,69 +396,16 @@ class Store:
                 )
             if not (d / "original.txt").exists():
                 atomic_text(d / "original.txt", prompt)
-            lines = [
-                "# " + s["title"],
-                "",
-                f"Project {pid} · {s['phase']} · {s['mode']}",
-                f"Workspace: {root}",
-                "Original request: [original.txt](original.txt)",
-                "",
-                "## Objective and acceptance criteria",
-                "",
-            ]
-            for r in s["requirements"]:
-                lines.append(
-                    f"- {r['id']} [{r['state']}] {r['text']}"
-                    + (f" · {r['evidence']}" if r["evidence"] else "")
-                )
-            lines += ["", "## Task dependencies and agent contributions", ""]
-            lines.append(s.get("strategy", "Planning execution."))
-            for role, t in s["tasks"].items():
-                lines.append(
-                    f"- {role} [{t['state']}] · after {', '.join(t['deps']) or 'start'} · {t['model'] or 'local or unassigned'}"
-                )
-                if t["output"]:
-                    lines.append("  " + t["output"][:650].replace("\n", " "))
-            lines += ["", "## Changes and verification", ""]
-            lines.extend("- " + name for name in s["changes"])
-            lines.extend("- " + e for e in s["evidence"][-8:])
-            lines += [
-                "",
-                "## Architecture, technologies and contracts",
-                "",
-                s["tasks"].get("ARCHITECT", {}).get("output", "")[:1600]
-                or "See the original request and task contributions.",
-                "",
-                "## Decisions, failed approaches and blockers",
-                "",
-            ]
-            for kind, role, body in self.logs(pid, 50):
-                if kind in {
-                    "task.failed",
-                    "model.escalated",
-                    "review.completed",
-                    "prompt.revised",
-                    "strategy.selected",
-                }:
-                    lines.append(f"- {role} · {kind} · {body[:280]}")
-            lines += [
-                "",
-                "## Constraints, blockers and next action",
-                "",
-                f"Approved providers: {', '.join(s['allowed']) or 'none'}",
-                s["error"] or "No recorded blocker.",
-                "Next: "
-                + next(
-                    (r for r, t in s["tasks"].items() if t["state"] != "complete"),
-                    "inspect results and proposed changes",
-                ),
-                "",
-                "## Accounting and latest checkpoint",
-                "",
-                totals_text(s),
-                f"Checkpoint UTC epoch: {s['updated']:.3f}",
-            ]
-            atomic_text(d / "uptonow.md", "\n".join(lines) + "\n", retry=True)
+            journal_entries = MissionJournalService(self).entries(pid, limit=80)
+            rendered = render_uptonow(pid, s, root, prompt, journal_entries, self.logs(pid, 50))
+            atomic_text(d / "uptonow.md", rendered, retry=True)
+            atomic_text(d / "requirements.json", json.dumps({
+                "original_request": prompt,
+                "revisions": s["revisions"],
+                "requirements": s["requirements"],
+                "decisions": s.get("clarifications", []),
+                "verification": s.get("verification", {}),
+            }, ensure_ascii=False, indent=2) + "\n", retry=True)
             self.export_worklog(s, root)
 
     def _worklog_entries(self, pid):

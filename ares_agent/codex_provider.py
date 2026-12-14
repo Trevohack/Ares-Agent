@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .providers import ProviderCapacityError, ProviderError, Usage
+from .providers import (
+    ProviderCapacityError,
+    ProviderError,
+    ProviderModelUnavailable,
+    ProviderOutputLimit,
+    ProviderRouteError,
+    Usage,
+)
 
 LIMIT = 1_048_576
 SIGN_IN = "A ChatGPT session is required. Run ares setup codex to connect one."
@@ -359,20 +366,27 @@ def update_usage(value: object, usage: Usage) -> None:
 def failure(message: object) -> ProviderError:
     # Never quote Codex diagnostics, which can contain configuration or account data.
     text = str(message).lower()
+    if any(mark in text for mark in ("content_filter", "policy_violation", "safety refusal")):
+        return ProviderError("Codex refused this request under its content policy.", kind="policy")
+    if any(mark in text for mark in ("context_length_exceeded", "context window exceeded")):
+        return ProviderError("Codex context window exceeded.", True, kind="context")
+    if any(mark in text for mark in ("max_output_tokens", "output limit reached", "max output tokens")):
+        return ProviderOutputLimit()
     if any(mark in text for mark in ("usage limit", "usage_limit", "quota")):
-        return ProviderCapacityError(
-            "Codex account usage or rate limit reached. Resume after account capacity is available."
+        return ProviderRouteError(
+            "Codex account usage or rate limit reached. Resume after account capacity is available.",
+            "quota",
         )
     if any(mark in text for mark in ("rate limit", "rate_limit", "too many requests", "429")):
-        return ProviderCapacityError(
-            "Codex temporarily rate-limited this request.", retryable=True, retry_after=3
+        return ProviderRouteError(
+            "Codex temporarily rate-limited this request.", "rate_limit", retry_after=3,
         )
     if any(mark in text for mark in ("unauthorized", "logged out", "login", "sign in", "401")):
-        return ProviderError(SIGN_IN)
+        return ProviderRouteError(SIGN_IN, "auth")
     if any(
         mark in text for mark in ("model is not supported", "model not found", "does not exist")
     ):
-        return ProviderError(
+        return ProviderModelUnavailable(
             "The Codex account cannot use this model. Run ares setup codex to refresh."
         )
     return ProviderError(
@@ -395,7 +409,7 @@ async def read_turn_event(
             if idle_deadline < turn_deadline
             else f"Codex did not finish the turn within {TURN_TIMEOUT:g} seconds."
         )
-        raise ProviderCapacityError(message, retryable=True) from None
+        raise ProviderRouteError(message, "stall") from None
 
 
 async def generate(
@@ -413,7 +427,7 @@ async def generate(
         raise ValueError("Reasoning effort is absent from the Codex model registry")
     signed_in, _ = await account_catalog(include_models=False)
     if not signed_in:
-        raise ValueError(SIGN_IN)
+        raise ProviderRouteError(SIGN_IN, "auth", rejected=True)
     overrides = {**CODEX_OPTIONS, **EXEC_OPTIONS}
     if effort:
         overrides["model_reasoning_effort"] = effort

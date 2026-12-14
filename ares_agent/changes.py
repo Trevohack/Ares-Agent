@@ -30,6 +30,29 @@ def current(root, name):
     return read_text(root, name) if path.exists() else (None, None)
 
 
+def expand_patches(root, patches, prior):
+    """Exact source hash plus unique old span; all edits stage or none do."""
+    if not isinstance(patches, list) or len(patches) > 32:
+        raise WorkspaceIssue("patches", "Provide at most 32 exact patches")
+    outputs, hashes = {}, {}
+    for patch in patches:
+        if not isinstance(patch, dict) or set(patch) != {"path", "sha256", "old", "new"} or not all(
+            isinstance(v, str) for v in patch.values()
+        ):
+            raise WorkspaceIssue("patches", "Each patch needs path, sha256, old and new strings")
+        name = patch["path"].replace("\\", "/").removeprefix("./")
+        base, disk_hash = current(root, name)
+        body = prior[name]["after"] if name in prior else base
+        if body is None or digest(body.encode()) != patch["sha256"]:
+            raise WorkspaceIssue(name, "Patch source changed; read its current version")
+        hashes[name] = disk_hash
+        body = outputs.get(name, body)
+        if not patch["old"] or body.count(patch["old"]) != 1:
+            raise WorkspaceIssue(name, "Patch old text must match exactly once")
+        outputs[name] = body.replace(patch["old"], patch["new"], 1)
+    return [{"path": name, "content": body} for name, body in outputs.items()], hashes
+
+
 def proposal(root, raw, hashes, prior, *, generated_lock=False):
     if not isinstance(raw, list) or len(raw) > 32:
         raise ValueError("Expected at most 32 file proposals")

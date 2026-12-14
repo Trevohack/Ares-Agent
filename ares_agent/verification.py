@@ -68,6 +68,21 @@ def check_design_html(changes):
 
 PLUGIN_CHECKS = {"html-accessibility": check_design_html}
 
+_JSON_STRING = r'"(?:\\.|[^"\\])*"'
+_JSON_COMMENTS = re.compile(_JSON_STRING + r"|//[^\r\n]*|/\*[\s\S]*?\*/")
+_JSON_TRAILING_COMMAS = re.compile(_JSON_STRING + r"|,(?=\s*[}\]])")
+
+
+def parse_json_file(path, body):
+    """TypeScript configuration supports comments and trailing commas inside JSON."""
+    if re.fullmatch(r"(?:js|ts)config(?:\.[^/]+)?\.json", Path(path).name):
+        body = body.removeprefix("\ufeff")
+        body = _JSON_COMMENTS.sub(
+            lambda m: re.sub(r"[^\r\n]", " ", m[0]) if m[0].startswith("/") else m[0], body
+        )
+        body = _JSON_TRAILING_COMMAS.sub(lambda m: " " if m[0] == "," else m[0], body)
+    return json.loads(body)
+
 
 def check_python_imports(trees):
     """Check explicit imports between staged modules with statically enumerable exports."""
@@ -130,7 +145,7 @@ def parse_changes(changes):
                 compile(body, path, "exec", dont_inherit=True)
                 trees[path] = ast.parse(body, path)
             elif path.endswith((".json", ".webmanifest")):
-                json.loads(body)
+                parse_json_file(path, body)
             elif path.endswith(".svg"):
                 if ElementTree.fromstring(body).tag not in {
                     "svg",
@@ -178,7 +193,7 @@ def parse_changes(changes):
     return True, evidence or ["No supported syntax checks for this change set."]
 
 
-async def process(args, cwd, timeout=30, env=None, limit=16000):
+async def process(args, cwd, timeout=30, env=None, limit=16000, on_output=None):
     proc = await asyncio.create_subprocess_exec(
         *args,
         cwd=cwd,
@@ -194,6 +209,8 @@ async def process(args, cwd, timeout=30, env=None, limit=16000):
                 result.extend(chunk)
                 if len(result) > limit:
                     del result[:-limit]
+                if on_output:
+                    on_output(clean(result.decode(errors="replace")))
             await proc.wait()
     finally:
         if proc.returncode is None:
@@ -202,13 +219,23 @@ async def process(args, cwd, timeout=30, env=None, limit=16000):
     return proc.returncode, clean(result.decode(errors="replace"))
 
 
-async def sandbox(root, changes, image, argv):
+async def sandbox(root, changes, image, argv, *, writable=False, name=None, timeout=60, on_output=None):
+    results = await sandbox_commands(
+        root, changes, image, [argv], writable=writable, name=name, timeout=timeout, on_output=on_output
+    )
+    return results[0]
+
+
+async def sandbox_commands(root, changes, image, commands, *, writable=False, name=None, timeout=60, on_output=None):
+    """Run sequential checks against one temporary overlay, stopping at the first failure."""
     if not re.fullmatch(r"[\w./:-]+(?:@sha256:[0-9a-f]{64})?", image):
         raise ValueError("Configure a preinstalled Docker image for sandboxed tests")
     docker = shutil.which("docker")
     if not docker:
         raise ValueError("Docker is unavailable")
-    name = "ares-" + uuid4().hex
+    name = name or "ares-" + uuid4().hex
+    if not re.fullmatch(r"ares-[0-9a-f]{32}", name):
+        raise ValueError("Invalid Ares container identifier")
     with tempfile.TemporaryDirectory() as temp:
         staged = Path(temp)
         budget = 12_000_000
@@ -222,14 +249,14 @@ async def sandbox(root, changes, image, argv):
                 raise ValueError("Sandbox input exceeds 12 MB")
             dest = staged / path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(body, encoding="utf-8")
+            dest.write_text(body, encoding="utf-8", newline="")
         for path, c in changes.items():
             dest = staged / path
             if c["after"] is None:
                 dest.unlink(missing_ok=True)
             else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(c["after"], encoding="utf-8")
+                dest.write_text(c["after"], encoding="utf-8", newline="")
         args = [
             docker,
             "run",
@@ -248,16 +275,25 @@ async def sandbox(root, changes, image, argv):
             "--tmpfs",
             "/tmp:rw,nosuid,size=32m",
             "-v",
-            f"{staged}:/work:ro",
+            f"{staged}:/work:{'rw' if writable else 'ro'}",
             "-w",
             "/work",
             "-e",
             "PYTHONDONTWRITEBYTECODE=1",
             image,
-            *argv,
         ]
         os.chmod(staged, 0o755)
-        try:
-            return await process(args, root, 60)
-        finally:
-            await process([docker, "rm", "-f", name], root, 10)
+        if writable:
+            for path in staged.rglob("*"):
+                os.chmod(path, 0o777 if path.is_dir() else 0o666)
+            os.chmod(staged, 0o777)
+        results = []
+        for argv in commands:
+            try:
+                code, log = await process([*args, *argv], root, timeout, on_output=on_output)
+            finally:
+                await process([docker, "rm", "-f", name], root, 10)
+            results.append((code, log))
+            if code:
+                break
+        return results

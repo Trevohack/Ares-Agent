@@ -33,7 +33,14 @@ from .events import Bus, Decision, Kind
 from .learning import RULES, Learning
 from .local_answers import cheap_reply as local_reply
 from .local_router import LocalUsageModel
-from .memory import continue_mission, local_status, mission_status, project_context
+from .memory import (
+    continue_mission,
+    current_verification,
+    delivery_report,
+    local_status,
+    mission_status,
+    project_context,
+)
 from .plugins import CATALOG, installed_source
 from .plugins import install as install_plugin
 from .plugins import lookup as lookup_plugin
@@ -151,6 +158,8 @@ class Controller:
         if s["error"]:
             rows.append(s["error"])
         self.app.write("\n".join(rows), "CHECKPOINT")
+        if s["phase"] == "complete" and s["category"] == "development":
+            self.app.write(delivery_report(s), "BUILD RESULT")
         if hasattr(self.app, "refresh_display"):
             self.app.refresh_display()
 
@@ -181,6 +190,8 @@ class Controller:
         calls = s["usage"]
         reported = sum(u.get("input", 0) + u.get("output", 0) for u in calls if u.get("reported"))
         status = f"ARES  │  {s['mode']}  │  {s['title'][:25]}  │  {active} active  │  {len(calls)} calls  │  {reported:,} reported tok"
+        if s.get("token_optimization"):
+            status += f"  │  optimize {s['token_optimization']}"
         if calls and "fixed_bytes" in calls[-1]:
             fixed, task, history = (
                 estimate_tokens(calls[-1][k])
@@ -188,13 +199,23 @@ class Controller:
             )
             status += f"  │  last est fixed/task/history {fixed}/{task}/{history}"
         rail = Text("TEAM / " + s["phase"].upper() + "\n", style="bold #a1a1aa")
+        hive = s.get("hive") or {}
+        if comp := hive.get("complexity"):
+            rail.append(
+                f"COMPLEXITY {comp.get('score', 0):.0f}/100 ({comp.get('band', 'basic')})\n",
+                style="#8391a4",
+            )
         colors = {
             "ARCHITECT": "#ffc857",
             "BUILDER": "#64d8ed",
             "BUILD": "#64d8ed",
+            "SPECIALIST": "#ff9f68",
             "VERIFIER": "#39e58c",
             "REVIEWER": "#bf9aff",
             "CHECK": "#bf9aff",
+        }
+        workers_by_task = {
+            w.get("task_id"): w for w in (hive.get("workers") or {}).values()
         }
         role_tokens = {}
         for usage in calls:
@@ -205,28 +226,31 @@ class Controller:
                     + usage.get("output", 0)
                 )
         for role, task in sorted(tasks.items(), key=lambda item: {"active": 0, "complete": 2}.get(item[1]["state"], 1)):
-            label = task["state"]
+            label = task.get("lifecycle", task["state"]).lower()
             if any(
                 task.get(key) for key in ("pending_question", "pending_workspace", "pending_repair")
             ):
                 label = "needs input"
-            if label == "active" and s["phase"] != "running":
+            if label in {"active", "running", "verifying", "retrying", "recovering"} and s["phase"] != "running":
                 label = s["phase"]
             tokens = role_tokens.get(role, 0)
+            w = workers_by_task.get(role)
+            heading = f"{role} · {w['name']}" if w and w.get("name") else role
             rail.append(
-                "\n▎ " + role + "\n", style="bold " + (
-                    "#8391a4" if label == "complete" else colors.get(role.split("-")[0], "#ff5a63")
+                "\n▎ " + heading + "\n", style="bold " + (
+                    "#8391a4" if label in {"complete", "completed"} else colors.get(role.split("-")[0], "#ff5a63")
                 )
             )
             rail.append(
                 "  "
                 + (task["model"] or ("local checks" if role == "VERIFIER" else "unassigned"))
+                + (f"  c:{w.get('complexity_score', 0):.0f}" if w and w.get("complexity_score") else "")
                 + "\n",
                 style="#babac1",
             )
             rail.append(
                 f"  {label.upper()}  ·  {tokens:,} tok\n",
-                style={"complete": "#39e58c", "needs input": "#ffc857", "active": "#64d8ed"}.get(
+                style={"complete": "#39e58c", "completed": "#39e58c", "waiting": "#ffc857", "needs input": "#ffc857", "active": "#64d8ed", "running": "#64d8ed", "reviewing": "#bf9aff"}.get(
                     label, "#a1a1aa"
                 ),
             )
@@ -295,7 +319,7 @@ class Controller:
                     if added:
                         self.app.present_changes(added)
                     self.visible_changes = dict(changes)
-                elif ev.kind in {Kind.ESCALATE, Kind.RESULT, Kind.PLUGIN}:
+                elif ev.kind in {Kind.ESCALATE, Kind.RESULT, Kind.PLUGIN, Kind.RETRYING, Kind.RECOVERING, Kind.WAITING}:
                     if ev.kind != Kind.RESULT or ev.role != "VERIFIER":
                         self.app.write(ev.text, ev.role)
             await task
@@ -307,6 +331,8 @@ class Controller:
                     self.app.write(
                         "Staged changes await approval. Use /diff and /apply.", "READY TO APPLY"
                     )
+            if state["phase"] == "complete" and state["category"] == "development":
+                self.app.write(delivery_report(self.store.get(pid)[0]), "BUILD RESULT")
         except asyncio.CancelledError:
             pass
         except (OSError, ValueError, Timeout) as exc:
@@ -547,6 +573,58 @@ class Controller:
             + f"\nModel requests {sum(u.get('elapsed', 0) for u in s['usage']):.2f}s · rate-limit wait {sum(u.get('wait', 0) for u in s['usage']):.2f}s"
         )
 
+    async def cmd_token(self, arg):
+        from .token_config import effective_policy, save_optimization
+
+        if arg.startswith("optimize "):
+            mode = arg.removeprefix("optimize ").strip()
+            save_optimization(self.root, mode)
+            if self.pid:
+                self.store.mutate(self.pid, "token.policy", "USER", mode,
+                                  lambda s: s.update(token_optimization=mode))
+        elif arg not in {"", "status"}:
+            raise ValueError("Use /token status or /token optimize on|off|auto")
+        state, _, prompt = self.store.get(self.pid) if self.pid else ({}, self.root, "")
+        policy = effective_policy(self.root, state, assess(prompt).size)
+        return (
+            f"Optimization {policy.optimization} · workspace defaults + current mission override\n"
+            f"Source trim {'on' if policy.trim_level else 'off'} · handoff compaction {'on' if policy.epoch_compact else 'off'}\n"
+            "Applies to subsequent requests. Provider limits, explicit spending caps and permissions remain active.\n"
+            "Usage is provider-reported when available; reservations and payload estimates are separate."
+        )
+
+    async def cmd_health(self, arg):
+        from .routing import RouteHealth
+
+        state = self.store.get(self.pid)[0] if self.pid else {}
+        health = RouteHealth(state.get("usage", []))
+        rows = [f"Provider concurrency: {self.cfg.provider_parallelism} per connection"]
+        for model in self.cfg.selectable_models():
+            delay = health.delay(model)
+            permitted = model.connection in state.get("allowed", self.cfg.project_providers())
+            rows.append(f"{model.ref} · {'approved' if permitted else 'outside mission scope'} · "
+                        + (f"cooldown {delay:.0f}s" if delay else "no recorded cooldown (not a live probe)"))
+        rows.append("Sandbox: " + (self.cfg.sandbox_image or "not configured; static checks only"))
+        rows.append(f"Configured integrated checks: {len(self.cfg.verification_commands)}")
+        return "\n".join(rows)
+
+    async def cmd_diagnose(self, arg):
+        state = self.store.get(self.need())[0]
+        rows = [await self.cmd_health(""), await self.cmd_token("status")]
+        for name, task in state["tasks"].items():
+            rows.append(f"{name}: {task.get('lifecycle', task['state'])} · {task.get('activity', '')}")
+            if failure := task.get("failure"):
+                rows.append(f"  {failure['kind']}: {failure['message']}\n  {failure['action']}")
+        verification = state.get("verification", {})
+        rows.append("Verification level: " + verification.get("level", "not run"))
+        rows.extend(verification.get("limitations", []))
+        rows.append(f"Requirement coverage: {sum(r['state'] == 'verified' for r in state['requirements'])}/{len(state['requirements'])} verified; see /tasks evidence.")
+        return "\n".join(rows)
+
+    async def cmd_trace(self, arg):
+        return "\n".join(f"{role} · {kind} · {body}" for kind, role, body in self.store.logs(self.need(), 60)
+                         if not arg or role == arg.upper())
+
     async def cmd_usage(self, arg):
         s = self.store.get(self.need())[0]
         lines = [totals_text(s), s.get("strategy", "")]
@@ -579,25 +657,47 @@ class Controller:
 
     async def cmd_tasks(self, arg):
         s = self.store.get(self.need())[0]
-        if arg.startswith("verify "):
-            _, rid, index = arg.split()
+        if arg == "coverage":
+            lines = []
+            for req in s["requirements"]:
+                review = req.get("review") or {}
+                record = f"{req['id']} · {req['state']} · {req['text']}"
+                if review:
+                    record += f"\n  Review {review['status']} · {review['evidence']}"
+                if req["evidence"]:
+                    record += f"\n  {req['evidence']}"
+                lines.append(record)
+            return "\n".join(lines) or "No recorded requirements."
+        if arg == "verify" or arg.startswith("verify "):
+            match = re.fullmatch(r"verify\s+(\S+)\s+([0-9]{1,9})", arg)
+            if not match:
+                raise ValueError("Use /tasks verify REQ-ID number. /tasks evidence lists the checks.")
+            rid, index = match.groups()
             number = int(index)
             if number < 1 or number > len(s["evidence"]):
                 raise ValueError("Choose a recorded evidence number from /tasks evidence")
             evidence = s["evidence"][number - 1]
-            if not (
-                evidence.startswith("Parsed ") or evidence.startswith("Sandbox pytest exited 0")
-            ):
-                raise ValueError("Evidence must identify a successful deterministic check")
             with self.idle_lock():
 
                 def verify(state):
+                    check = current_verification(state)
+                    if (state["phase"] != "complete" or check.get("status") != "passed"
+                        or evidence not in check.get("evidence", [])):
+                        raise ValueError("Choose evidence from successful verification of the current changes.")
+                    first_line = evidence.splitlines()[0] if evidence else ""
+                    if not (first_line.startswith(("Parsed ", "Checked ", "Design Studio HTML checks passed"))
+                            or first_line == "Sandbox pytest exited 0"
+                            or re.fullmatch(r"Integrated check \[.*\] exited 0", first_line)):
+                        raise ValueError("Evidence must identify a successful deterministic check")
                     req = next((r for r in state["requirements"] if r["id"] == rid), None)
                     if not req:
                         raise ValueError("Unknown requirement")
                     req.update(
                         state="verified", evidence="User accepted evidence: " + evidence[:400]
                     )
+                    check["requirements_verified"] = [
+                        r["id"] for r in state["requirements"] if r["state"] == "verified"
+                    ]
 
                 self.store.mutate(self.pid, "requirement.verified", "USER", rid, verify)
             return "Requirement verification recorded."
@@ -607,16 +707,177 @@ class Controller:
                 or "No recorded checks."
             )
         return "\n".join(
-            f"{r:12} {t['state']:10} after {', '.join(t['deps']) or 'start'}"
+            f"{r:12} {t.get('lifecycle', t['state']):10} after {', '.join(t['deps']) or 'start'}"
             for r, t in s["tasks"].items()
         )
 
     async def cmd_agents(self, arg):
         s = self.store.get(self.need())[0]
-        return "\n".join(
-            f"{r}: {t['model'] or 'unassigned / local'} · {t['state']}"
-            for r, t in s["tasks"].items()
+        workers_by_task = {
+            w.get("task_id"): w for w in ((s.get("hive") or {}).get("workers") or {}).values()
+        }
+        lines = []
+        for r, t in s["tasks"].items():
+            w = workers_by_task.get(r)
+            who = f"{r} ({w['name']} · {w['worker_id']})" if w else r
+            lines.append(
+                f"{who}: {t['model'] or 'unassigned / local'} · {t.get('lifecycle', t['state'])} · {t.get('activity', '')}"
+            )
+        return "\n".join(lines)
+
+    async def cmd_hive(self, arg):
+        from .hive.workers import WorkerRegistry
+
+        s = self.store.get(self.need())[0]
+        hive = s.get("hive") or {}
+        comp = hive.get("complexity") or {}
+        registry = WorkerRegistry.from_dict(hive.get("workers"))
+        role_tokens = {}
+        for u in s.get("usage", ()):
+            if u.get("reported"):
+                role_tokens[u["role"]] = role_tokens.get(u["role"], 0) + u.get("input", 0) + u.get("output", 0)
+        lines = [
+            f"ARES HIVE · {s['title']} · {s['phase'].upper()}",
+            f"Complexity {comp.get('score', 0):.0f}/100 ({comp.get('band', 'basic')}) · "
+            f"Max workers {hive.get('max_workers', 4)} · Parallelism {self.cfg.provider_parallelism}/conn",
+        ]
+        hierarchy = registry.hierarchy()
+        if not hierarchy:
+            return await self.cmd_agents("")
+        for parent_role, workers in hierarchy.items():
+            lines.append(f"\n[{parent_role}]")
+            for w in workers:
+                task = s["tasks"].get(w.task_id, {})
+                state_lbl = task.get("lifecycle", task.get("state", w.execution_state))
+                tok = role_tokens.get(w.task_id, 0)
+                deps = ", ".join(w.required_dependencies) or "start"
+                lines.append(
+                    f"  {w.name} ({w.worker_id}) -> {w.task_id} · {state_lbl} · "
+                    f"{w.selected_model or task.get('model') or 'local'} · "
+                    f"c:{w.complexity_score:.0f} · {tok:,} tok · after {deps}"
+                )
+        return "\n".join(lines)
+
+    async def cmd_workers(self, arg):
+        return await self.cmd_hive(arg)
+
+    async def cmd_worker(self, arg):
+        from .hive.workers import WorkerRegistry
+
+        if not arg:
+            return "Usage: /worker <name or ID>\n" + await self.cmd_workers("")
+        s = self.store.get(self.need())[0]
+        hive = s.get("hive") or {}
+        registry = WorkerRegistry.from_dict(hive.get("workers"))
+        w = registry.by_name(arg)
+        if not w:
+            raise ValueError(f"Unknown worker '{arg}'. Use /workers to list mission workers.")
+        task = s["tasks"].get(w.task_id, {})
+        tokens = sum(
+            u.get("input", 0) + u.get("output", 0)
+            for u in s.get("usage", ())
+            if u.get("role") == w.task_id and u.get("reported")
         )
+        lines = [
+            f"{w.name} ({w.worker_id}) · Role {w.parent_role} · Task {w.task_id}",
+            f"State: {task.get('lifecycle', task.get('state', w.execution_state))} · Model: {w.selected_model or task.get('model') or 'local'}",
+            f"Complexity: {w.complexity_score:.0f}/100 · Tokens: {tokens:,} / {w.token_budget:,} budget",
+            f"Dependencies: {', '.join(w.required_dependencies) or 'none'}",
+            f"Owned files: {', '.join(w.owned_files) or 'shared / unscoped'}",
+            f"Responsibilities: {'; '.join(w.responsibilities)}",
+        ]
+        if w.acceptance_criteria:
+            lines.append("Acceptance criteria: " + "; ".join(w.acceptance_criteria))
+        if rd := (hive.get("routing_decisions") or {}).get(w.task_id):
+            lines.append("Routing: " + rd.get("explanation", ""))
+        if out := task.get("output"):
+            lines.append("\nLatest output:\n" + clean(out)[:1000])
+        return "\n".join(lines)
+
+    async def cmd_graph(self, arg):
+        from graphlib import TopologicalSorter
+
+        s = self.store.get(self.need())[0]
+        tasks = s["tasks"]
+        try:
+            order = list(TopologicalSorter({k: v.get("deps", ()) for k, v in tasks.items()}).static_order())
+        except Exception:
+            order = list(tasks)
+        workers_by_task = {
+            w.get("task_id"): w for w in ((s.get("hive") or {}).get("workers") or {}).values()
+        }
+        lines = ["TASK DEPENDENCY GRAPH"]
+        for tid in order:
+            t = tasks[tid]
+            w = workers_by_task.get(tid)
+            who = f" ({w['name']})" if w else ""
+            deps = ", ".join(t.get("deps", ())) or "ROOT"
+            lines.append(f"  {tid}{who:12} [{t.get('lifecycle', t.get('state'))}]  <-  {deps}")
+        return "\n".join(lines)
+
+    async def cmd_routing(self, arg):
+        if arg and arg != "explain":
+            raise ValueError("Use /routing explain")
+        s = self.store.get(self.need())[0]
+        decisions = (s.get("hive") or {}).get("routing_decisions") or {}
+        if not decisions:
+            return "\n".join(
+                f"{r}: {t.get('model') or 'unassigned / local'} ({t.get('routing_focus', 'default')})"
+                for r, t in s["tasks"].items()
+            )
+        lines = ["ROUTING EXPLANATIONS"]
+        for tid, d in decisions.items():
+            alts = ", ".join(d.get("alternatives") or ()) or "none"
+            lines.append(
+                f"{tid} -> {d.get('selected_model')} ({d.get('tier', '')})\n"
+                f"  {d.get('explanation', '')}\n"
+                f"  Alternatives: {alts}"
+            )
+        return "\n".join(lines)
+
+    async def cmd_journal(self, arg):
+        from .hive.journal import MissionJournalService
+
+        pid = self.need()
+        body = MissionJournalService(self.store).full_journal(pid)
+        if hasattr(self.app, "inspect_text"):
+            self.app.inspect_text("uptonow.md", clean(body), "markdown")
+            return None
+        return body
+
+    async def cmd_parallel(self, arg):
+        if not arg:
+            current = (self.state or {}).get("hive", {}).get("max_workers", 4) if self.pid else 4
+            return f"Worker concurrency: {current} max workers · provider parallelism {self.cfg.provider_parallelism}/connection"
+        try:
+            n = int(arg)
+        except ValueError:
+            raise ValueError("Use /parallel <1-12>") from None
+        if not 1 <= n <= 12:
+            raise ValueError("Worker concurrency must be between 1 and 12")
+        await asyncio.to_thread(
+            self.store.mutate, self.need(), "hive.parallel", "USER", str(n),
+            lambda st: st.setdefault("hive", {}).update(max_workers=n, parallel_override=True),
+        )
+        return f"Mission max concurrent workers set to {n}."
+
+    async def cmd_mission(self, arg):
+        sub = arg.strip().lower()
+        if sub == "pause":
+            return await self.cmd_stop("")
+        if sub == "resume":
+            return await self.cmd_resume("")
+        if sub == "replay":
+            from .hive.journal import MissionJournalService
+
+            pid = self.need()
+            logs = self.store.logs(pid, 80)
+            entries = MissionJournalService(self.store).entries(pid, limit=40)
+            lines = [f"MISSION REPLAY · {pid}", f"Events: {len(logs)} · Journal updates: {len(entries)}"]
+            for kind, role, body in logs[-25:]:
+                lines.append(f"  {role:14} {kind:18} {body[:120]}")
+            return "\n".join(lines)
+        raise ValueError("Use /mission pause | resume | replay")
 
     async def cmd_new(self, arg):
         if self.active():
@@ -735,9 +996,10 @@ class Controller:
 
     async def refresh_catalog(self, provider):
         try:
-            catalog = dict(
-                await (self.transport or Transport()).discover(self.cfg.connection(provider))
-            )
+            from .providers import ModelCatalog
+
+            records = await (self.transport or Transport()).discover(self.cfg.connection(provider))
+            catalog = dict(records)
             if not catalog:
                 raise ValueError("Provider returned an empty model catalog")
             existing = {m.id for m in self.cfg.models if m.connection == provider}
@@ -748,7 +1010,10 @@ class Controller:
                 if name not in existing:
                     window = limit if type(limit) is int and limit >= 256 else 8192
                     self.cfg.models.append(
-                        Model(provider, name, window=window, output=min(1024, window // 4))
+                        Model(provider, name, window=window, output=(
+                            records.output_limit(name, window, 1024) if isinstance(records, ModelCatalog)
+                            else min(1024, window // 4)
+                        ))
                     )
             self.cfg.save(self.store.home)
             self.app.write(f"Refreshed {provider} model catalog", "/models")
@@ -760,6 +1025,8 @@ class Controller:
 
     def select_base_model(self, ref, *, only=False):
         model = self.cfg.resolve_model(ref) if ref.casefold() != "auto" else None
+        if not only:
+            self.cfg.select_provider("auto")
         self.cfg.base_model = model.ref if model else ""
         self.cfg.only_model = model.ref if model and only else ""
         if model is None or only:
@@ -967,6 +1234,41 @@ class Controller:
         if not self.approval_task or self.approval_task.done():
             self.approval_task = asyncio.create_task(review())
 
+    async def cmd_skills(self, arg):
+        from .skills import Skills
+
+        skills = Skills(self.store)
+        action, _, key = arg.partition(" ")
+        if action in {"", "list"} and not key:
+            rows = await asyncio.to_thread(skills.list)
+            return "\n".join(skill.summary() for skill in rows) or (
+                "No skills yet. Ares proposes a skill after two similar verified builds."
+            )
+        if action not in {"show", "approve", "disable"} or not key:
+            raise ValueError("Use /skills [list | show <name> | approve <name> | disable <name>]")
+        if action == "disable":
+            await asyncio.to_thread(skills.disable, key)
+            return f"Disabled {key} for future runs."
+        skill = await asyncio.to_thread(skills.show, key)
+        details = f"{skill.summary()}\n{skills.path(key)}\n\n{skill.body}"
+        if action == "show":
+            return details
+        if (self.approval_task and not self.approval_task.done()) or self.decision_lock.locked():
+            raise ValueError("Finish the current approval first")
+
+        async def review():
+            answer = await self.decide(
+                Decision("Activate this workflow skill?", details, ("Activate skill", "Keep draft"))
+            )
+            if answer == "Activate skill":
+                try:
+                    await asyncio.to_thread(skills.approve, skill)
+                    self.app.write(f"Activated {key} for matching future runs.", "/skills")
+                except (OSError, ValueError) as exc:
+                    self.app.write(clean(str(exc)), "/skills")
+
+        self.approval_task = asyncio.create_task(review())
+
     async def cmd_rules(self, arg):
         rows = Learning(self.store).rules(self.root)
         return (
@@ -1080,8 +1382,13 @@ class Controller:
                     raise ValueError("Start a new project for changes after application")
                 last = s["tasks"].get("ASSISTANT", {}).get("output", "")
                 s["revisions"].append(
-                    {"at": time.time(), "text": arg, "previous_answer": last[:4000]}
+                    {"at": time.time(), "text": arg, "previous_answer": last[:4000],
+                     "previous_coverage": [{"id": r["id"], "state": r["state"], "evidence": r["evidence"]} for r in s["requirements"]]}
                 )
+                for requirement in s["requirements"]:
+                    requirement.update(state="pending", evidence="")
+                    requirement.pop("review", None)
+                s.pop("verification", None)
                 s["requirements"].extend(requirements(arg, len(s["requirements"])))
                 for t in s["tasks"].values():
                     t.update(state="pending", output="")
@@ -1329,7 +1636,15 @@ class Controller:
             scope = s.get("time_scope") or (
                 "run" if s["seconds"] == DEFAULT_RUN_SECONDS else "mission"
             )
-            return f"{token_line}\nCost cap USD {s['budget']} · {s['seconds']} seconds per {scope}"
+            lines = [f"{token_line}\nCost cap USD {s['budget']} · {s['seconds']} seconds per {scope}"]
+            if self.pid and s.get("usage"):
+                by_role = {}
+                for u in s["usage"]:
+                    r = u.get("role", "UNKNOWN")
+                    tok = (u.get("input", 0) + u.get("output", 0)) if u.get("reported") else u.get("charged_tokens", 0)
+                    by_role[r] = by_role.get(r, 0) + tok
+                lines.append("Allocation: " + ", ".join(f"{r}={v:,} tok" for r, v in by_role.items()))
+            return "\n".join(lines)
         parts = arg.split()
         key, val = ("budget", parts[0]) if len(parts) == 1 else parts
         if key not in {"budget", "tokens", "seconds"}:
@@ -1469,14 +1784,19 @@ class Controller:
         return "Routing saved. Running workers retain their current configuration."
 
     async def cmd_config(self, arg):
-        if arg in {"setup", "codex", "codex device"}:
+        if arg in {"setup", "codex", "codex device", "google"}:
             if self.active():
                 raise ValueError("Pause before opening the interactive setup wizard")
-            from .setup import setup_codex, wizard
+            from .setup import google_wizard, setup_codex, wizard
 
-            if arg == "setup":
-                with self.app.suspend():
-                    await wizard(self.cfg, self.store.home)
+            if arg in {"setup", "google"}:
+                from textual.app import SuspendNotSupported
+
+                try:
+                    with self.app.suspend():
+                        await (google_wizard if arg == "google" else wizard)(self.cfg, self.store.home)
+                except SuspendNotSupported:
+                    raise ValueError(f"Run ares setup{' google' if arg == 'google' else ''} in your terminal.") from None
             else:
                 from textual.app import SuspendNotSupported
 
@@ -1517,7 +1837,7 @@ class Controller:
         return (
             f"{self.store.home / 'runtime.json'}\nProvider for new projects: {self.cfg.preferred_provider or 'auto'}\n"
             f"Automatic creation: {'on' if self.cfg.auto_apply_new else 'off'}\n"
-            "/config setup · /config codex · /config provider <name|auto> · /config auto-apply <on|off>\n"
+            "/config setup · /config codex · /config google · /config provider <name|auto> · /config auto-apply <on|off>\n"
             + "\n".join(p.name + " · " + p.endpoint for p in self.cfg.connections)
         )
 

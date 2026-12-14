@@ -1,0 +1,540 @@
+{
+  "teachers": [
+    "codex/gpt-6.2-sol",
+    "codex/gpt-6-luna"
+  ],
+  "sources": [
+    "benhoyt/inih",
+    "danielnaoexiste/Love2D-Simple-Games",
+    "codecrafters-io/build-your-own-x",
+    "pallets/click",
+    "psf/requests",
+    "nushell/nushell",
+    "kubernetes/kubernetes",
+    "grafana/grafana"
+  ],
+  "cases": [
+    {
+      "text": "In the scheduler's existing log message for a skipped node, include the node name. Keep the log level and scheduling behavior unchanged.",
+      "size": "small",
+      "focus": "general"
+    },
+    {
+      "text": "Adjust the INI parser's existing whitespace helper so it trims a trailing carriage return along with spaces and tabs. Leave leading whitespace, comment handling, and the C++ wrapper alone.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add a note to the timeout example explaining that a read timeout is not a deadline for downloading the entire response.",
+      "size": "small",
+      "focus": "documentation"
+    },
+    {
+      "text": "Add one parser fixture for a file whose last key-value line has no trailing newline. The existing fixture runner should pick it up without any changes.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Move the broken tutorial link out of the main list and into the archived links section. Keep its title and attribution as written.",
+      "size": "small",
+      "focus": "documentation"
+    },
+    {
+      "text": "Write a single Python script that reads a CSV of board-game scores and prints the highest score for each player. Skip blank rows, report malformed scores with their line numbers, and sort by score descending, then by player name. Use only the standard library.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Replace the duplicate date-formatting branches in the report header helper with one call to the formatter already used in that file. The rendered dates should stay exactly the same.",
+      "size": "small",
+      "focus": "general"
+    },
+    {
+      "text": "Add a parameterized test for empty and whitespace-only response bodies in the existing response-decoding test file. Assert the current exception type; don't change the decoder.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Make the pause key in my terminal puzzle game toggle the existing paused flag. Ignore key repeats so holding it down doesn't immediately unpause the game.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "In the generated-client README, fix the import path in the first example. Don't change the generator or its templates.",
+      "size": "small",
+      "focus": "documentation"
+    },
+    {
+      "text": "Change the local preview script's default port from 8000 to 8080, but keep the environment variable override working as it does now.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Fix the pluralization in the deployment summary so it says '1 replica ready' but still says '0 replicas ready' and '2 replicas ready'. This is just for the human-readable summary column, not the structured output.",
+      "size": "small",
+      "focus": "general"
+    },
+    {
+      "text": "Teach the C parser to opt into repeated section callbacks, defaulting to today's behavior. Add tests for repeating a section after another section and for two consecutive headers with the same name. Leave the C++ wrapper alone.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add a session-level default timeout, with per-request values taking precedence. Keep the change within session request preparation and test the cases where the caller omits a timeout or explicitly passes None.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Build a little command-line tool to turn a folder of Markdown recipes into one HTML index. Include the generator, a sample recipe folder, a README, and a few tests for title extraction and ordering.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Build a reusable fake clock and use it to replace the real sleeps in the controller's backoff tests. Add cases for capping and resetting the delay without touching the production controller.",
+      "size": "medium",
+      "focus": "support"
+    },
+    {
+      "text": "Rework the timeout guide into a walkthrough covering connect timeouts, read timeouts, and per-request overrides. Update the related FAQ and add runnable examples using only the existing API. This is a docs-only change.",
+      "size": "medium",
+      "focus": "documentation"
+    },
+    {
+      "text": "Split the scheduler's scoring loop into score collection and normalization so those steps can be tested separately. Preserve plugin interfaces and add coverage for score ties and empty candidate lists.",
+      "size": "medium",
+      "focus": "redesign"
+    },
+    {
+      "text": "Give the tutorial index a language filter that works without a server. Build it into the existing page, keep all entries visible when JavaScript is disabled, and add tests for matching entries with multiple languages.",
+      "size": "medium",
+      "focus": "general"
+    },
+    {
+      "text": "Put together a regression suite for how the HTTP adapter handles redirects using a local test server. Cover relative locations and the redirect limit, and leave the adapter code as-is.",
+      "size": "medium",
+      "focus": "support"
+    },
+    {
+      "text": "Document how to embed the C parser in a small application, from picking compile-time options to handling errors in the callback. Include a complete example and a table of the supported options, with no source changes.",
+      "size": "medium",
+      "focus": "documentation"
+    },
+    {
+      "text": "Add undo and redo to the level editor for tile placement and deletion. Keep the history in memory and test grouped drag strokes and what happens to redo history after a new edit.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Review how the session test fixtures are built and replace the overlapping setup helpers with one shared factory. Port the session tests to it without changing which cases they cover.",
+      "size": "medium",
+      "focus": "support"
+    },
+    {
+      "text": "Consolidate the three progress displays in the import screen into one component. Keep the importer API untouched and add UI tests for waiting, running, and finished states.",
+      "size": "medium",
+      "focus": "redesign"
+    },
+    {
+      "text": "Add resumable downloads across the CLI, client library, and web UI without breaking existing servers.",
+      "size": "large",
+      "focus": "foundation"
+    },
+    {
+      "text": "Replace polling with events across the scheduler and controllers, keeping old plugins working.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Design and implement a versioned parser API that reports source locations without changing the existing C ABI. Expose it in the C++ wrapper, update the separately maintained language bindings in this tree, and verify that old consumers can still link.",
+      "size": "large",
+      "focus": "foundation"
+    },
+    {
+      "text": "Write the upgrade handbook for the next API version. Cover mixed-version control planes, generated clients, persisted objects, and rollback; reconcile the existing operator and client-author guides. No implementation changes.",
+      "size": "large",
+      "focus": "documentation"
+    },
+    {
+      "text": "Build a compatibility test harness that runs old and new SDKs against both server versions and checks whether persisted records survive upgrades and downgrades. Keep the harness separate from product code.",
+      "size": "large",
+      "focus": "support"
+    },
+    {
+      "text": "Move tutorial entries into a shared catalog without breaking the website, README, or downstream feed. Define the schema, migrate the existing entries, and keep the old feed format available through the transition.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Roll out locale-aware dates across stored user preferences, server-rendered emails, the web app, and the mobile clients. Existing accounts should retain their current date display until they choose a locale.",
+      "size": "large",
+      "focus": "general"
+    },
+    {
+      "text": "Make cancellation a first-class feature from the public HTTP client API through sessions, adapters, and streaming responses. Preserve the behavior of third-party adapters that don't implement cancellation.",
+      "size": "large",
+      "focus": "foundation"
+    },
+    {
+      "text": "Audit where resource defaults are applied across API admission, controllers, and client-side creation. Propose one authoritative location and a migration that preserves behavior for older clients. I want an architecture review, not a patch yet.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Create end-to-end fixtures for a blue-green deployment with two application versions, a background worker, and a shared database. Exercise both cutover and rollback without modifying the production services.",
+      "size": "large",
+      "focus": "support"
+    },
+    {
+      "text": "Publish one consistent reference for configuration precedence across the CLI, desktop app, and hosted service. Reconcile conflicting examples, document release-specific differences, and add migration notes for users moving settings between clients. Don't change runtime behavior.",
+      "size": "large",
+      "focus": "documentation"
+    },
+    {
+      "text": "Make saved searches sync between desktop and web, including offline edits and conflict resolution. Keep existing local searches visible during the migration and preserve the legacy export format.",
+      "size": "large",
+      "focus": "general"
+    },
+    {
+      "text": "Make the paddle move 20% faster when the player holds the right arrow.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add a short comment explaining why the parser normalizes option names before matching them.",
+      "size": "small",
+      "focus": "documentation"
+    },
+    {
+      "text": "Write a few tests for the command that formats completion suggestions.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Change the game-over message to include the player's final score.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Create a small Lua utility that picks a random item from a list, returning nil for an empty list.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Document the keyboard controls for the sample game in its README.",
+      "size": "small",
+      "focus": "documentation"
+    },
+    {
+      "text": "Add a fixture with nested JSON data for the shell's value-rendering tests.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Rename the `--colour` option to `--color` in the CLI help text.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Write a standalone script that converts seconds into `hh:mm:ss` format and rejects negative input.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add unit tests for a helper that quotes strings containing spaces.",
+      "size": "small",
+      "focus": "support"
+    },
+    {
+      "text": "Clarify the docs for the dashboard time-range picker with a usage example.",
+      "size": "small",
+      "focus": "documentation"
+    },
+    {
+      "text": "Tweak the title screen so the start prompt sits below the game logo.",
+      "size": "small",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add a `--format` option to export command output as either JSON or plain text, with tests for both forms.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Implement tab completion for the CLI's new `--profile` option and cover the available values in tests.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Teach the shell's `sort-by` command to accept multiple column names, preserving stable order on ties.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add a dashboard panel that shows the rate of failed requests over the selected time window, including focused tests.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Improve the parser error for an option missing its value, and update the corresponding docs and tests.",
+      "size": "medium",
+      "focus": "general"
+    },
+    {
+      "text": "Add tests and sample fixtures for parsing command-line arguments supplied through an environment variable.",
+      "size": "medium",
+      "focus": "support"
+    },
+    {
+      "text": "Document the plugin configuration lifecycle, including a concise setup guide and troubleshooting section.",
+      "size": "medium",
+      "focus": "documentation"
+    },
+    {
+      "text": "Refactor the shell's date parsing helper to use one shared timezone conversion path, with regression tests.",
+      "size": "medium",
+      "focus": "redesign"
+    },
+    {
+      "text": "Create a self-contained mini-game scene with a timer, countdown display, and tests for the countdown logic.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Add a small HTTP client helper for requesting dashboard annotations, with tests for errors and empty responses.",
+      "size": "medium",
+      "focus": "foundation"
+    },
+    {
+      "text": "Write a migration note and API reference page for the next stable release's command changes.",
+      "size": "medium",
+      "focus": "documentation"
+    },
+    {
+      "text": "Build a reusable test harness for CLI completion scenarios, including fixtures and contributor notes.",
+      "size": "medium",
+      "focus": "support"
+    },
+    {
+      "text": "Coordinate a new authentication flow across the browser UI, API, session storage, and plugin clients while preserving existing login behavior.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Replace the dashboard query pipeline across frontend, backend, and plugin interfaces; keep old saved dashboards readable and add migration coverage.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Add streaming support across the shell protocol, command runtime, and terminal renderer, maintaining compatibility with existing scripts.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Unify CLI completion behavior across parser, shell integrations, generated docs, and packaged distributions.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Redesign alert delivery so configuration, scheduling, backend dispatch, and dashboard controls agree across supported notification providers.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Make dashboard sharing work consistently in the web app, public API, and embedded panels, including access checks and compatibility tests.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Add a Lua game replay feature that records input, serializes sessions, and replays them deterministically across the example games.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Replace the shell's command registration model across built-ins, plugins, and help generation, with a compatibility path for existing extensions.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Standardize request tracing end to end across the browser, API gateway, services, and plugin SDKs.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Create and roll out a shared dashboard component system across core pages and plugin panels, retaining existing theme and accessibility behavior.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Align CLI option parsing, completion, documentation, and error reporting across commands and supported Python versions.",
+      "size": "large",
+      "focus": "redesign"
+    },
+    {
+      "text": "Add cross-service tenant isolation for dashboards, API queries, and plugin data while preserving existing account integrations.",
+      "size": "large",
+      "focus": "redesign"
+    }
+  ],
+  "questions": [
+    {
+      "text": "What makes a function pure?",
+      "intent": "pure_function"
+    },
+    {
+      "text": "What does it mean for a function to be pure?",
+      "intent": "pure_function"
+    },
+    {
+      "text": "What is JSON?",
+      "intent": "json"
+    },
+    {
+      "text": "What kind of data format is JSON?",
+      "intent": "json"
+    },
+    {
+      "text": "What is an API?",
+      "intent": "api"
+    },
+    {
+      "text": "What does API mean in software development?",
+      "intent": "api"
+    },
+    {
+      "text": "What is a unit test?",
+      "intent": "unit_test"
+    },
+    {
+      "text": "What does a unit test check?",
+      "intent": "unit_test"
+    },
+    {
+      "text": "What does git status show?",
+      "intent": "git_status"
+    },
+    {
+      "text": "Which Git command summarizes staged, unstaged, and untracked files?",
+      "intent": "git_status"
+    },
+    {
+      "text": "What is a branch in Git?",
+      "intent": "git_branch"
+    },
+    {
+      "text": "What does a Git branch represent?",
+      "intent": "git_branch"
+    },
+    {
+      "text": "What does git diff show by default?",
+      "intent": "git_diff"
+    },
+    {
+      "text": "Which Git command shows unstaged line-by-line changes to tracked files?",
+      "intent": "git_diff"
+    },
+    {
+      "text": "What Ares command lists the available models?",
+      "intent": "ares_models"
+    },
+    {
+      "text": "How do I display the model choices in Ares?",
+      "intent": "ares_models"
+    },
+    {
+      "text": "What command shows usage in Ares?",
+      "intent": "ares_usage"
+    },
+    {
+      "text": "How do I open the Ares usage summary?",
+      "intent": "ares_usage"
+    },
+    {
+      "text": "What Ares command resumes a previous session?",
+      "intent": "ares_resume"
+    },
+    {
+      "text": "How do I pick up an earlier conversation in Ares?",
+      "intent": "ares_resume"
+    },
+    {
+      "text": "What is a pure function?",
+      "intent": "pure_function"
+    },
+    {
+      "text": "How do you define a pure function?",
+      "intent": "pure_function"
+    },
+    {
+      "text": "What is JSON?",
+      "intent": "json"
+    },
+    {
+      "text": "What does JSON stand for?",
+      "intent": "json"
+    },
+    {
+      "text": "What is an API?",
+      "intent": "api"
+    },
+    {
+      "text": "What does an API do?",
+      "intent": "api"
+    },
+    {
+      "text": "What is a unit test?",
+      "intent": "unit_test"
+    },
+    {
+      "text": "What is the purpose of a unit test?",
+      "intent": "unit_test"
+    },
+    {
+      "text": "How do I check the working tree status in Git?",
+      "intent": "git_status"
+    },
+    {
+      "text": "Which Git command shows changed and untracked files?",
+      "intent": "git_status"
+    },
+    {
+      "text": "How do I list branches in Git?",
+      "intent": "git_branch"
+    },
+    {
+      "text": "What Git command shows the current branch?",
+      "intent": "git_branch"
+    },
+    {
+      "text": "How do I view unstaged changes in Git?",
+      "intent": "git_diff"
+    },
+    {
+      "text": "Which Git command displays a diff?",
+      "intent": "git_diff"
+    },
+    {
+      "text": "How can I see which models Ares supports?",
+      "intent": "ares_models"
+    },
+    {
+      "text": "What command lists available Ares models?",
+      "intent": "ares_models"
+    },
+    {
+      "text": "How do I check my Ares usage?",
+      "intent": "ares_usage"
+    },
+    {
+      "text": "Which Ares command shows usage information?",
+      "intent": "ares_usage"
+    },
+    {
+      "text": "How can I resume a paused Ares session?",
+      "intent": "ares_resume"
+    },
+    {
+      "text": "What command resumes work in Ares?",
+      "intent": "ares_resume"
+    }
+  ]
+}

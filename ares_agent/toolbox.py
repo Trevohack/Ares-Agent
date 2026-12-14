@@ -30,6 +30,7 @@ class Tool:
 
 TOOLS = {
     "files.read": Tool({"path": str}, "read", 10, "read"),
+    "team.message": Tool({"target": str, "topic": str, "message": str, "paths": list}, "read", 10, "team_message"),
     "code.search": Tool({"query": str}, "read", 20, "search"),
     "git.diff": Tool({}, "read", 10, "diff"),
     "git.status": Tool({}, "read", 10, "status"),
@@ -39,6 +40,10 @@ TOOLS = {
     "files.undo": Tool({"path": str}, "write", 30, "undo"),
     "tests.run": Tool({}, "sandbox", 75, "test"),
     "shell.run": Tool({"argv": list}, "sandbox", 75, "shell"),
+    "process.start": Tool({"argv": list}, "sandbox", 15, "process_start"),
+    "process.poll": Tool({"handle": str}, "read", 5, "process_poll"),
+    "process.exec": Tool({"handle": str, "argv": list}, "sandbox", 45, "process_exec"),
+    "process.stop": Tool({"handle": str}, "sandbox", 15, "process_stop"),
     "docs.fetch": Tool({"url": str}, "network", 20, "fetch"),
     "data.json": Tool({"text": str}, "read", 3, "parse"),
     "evidence.block": Tool({"name": str, "handle": str}, "read", 3, "block"),
@@ -51,8 +56,9 @@ TOOLS = {
 
 
 class Toolbox:
-    def __init__(self, store, cfg, pid, root):
+    def __init__(self, store, cfg, pid, root, processes=None):
         self.store, self.cfg, self.pid, self.root = store, cfg, pid, root
+        self.processes = processes
 
     @staticmethod
     def validate_call(name, args):
@@ -72,18 +78,44 @@ class Toolbox:
         if t.permission != "read" and not approved:
             raise ValueError(f"Confirm the {t.permission} operation with /approve")
         self.store.mutate(self.pid, "tool.started", "USER", name, export=False)
+        outcome = "tool.failed"
         try:
             async with asyncio.timeout(t.timeout):
                 value = await getattr(self, t.handler)(**args)
             body = clean(str(value))
             if len(body) > limit:
                 body = body[:limit] + f"\n[Capture limit reached at {limit:,} characters]"
+            outcome = "tool.completed"
             return {"tool": name, "result": body}
+        except asyncio.CancelledError:
+            outcome = "tool.cancelled"
+            raise
         finally:
-            self.store.mutate(self.pid, "tool.completed", "USER", name, export=False)
+            self.store.mutate(self.pid, outcome, "USER", name, export=False)
 
     async def read(self, path):
         return (await asyncio.to_thread(read_text, self.root, path))[0]
+
+    async def team_message(self, **kwargs):
+        raise ValueError("team.message is an internal agent handoff; use /prompt to revise the user's brief")
+
+    async def managed_process(self, operation, **args):
+        if self.processes is None:
+            raise ValueError("Process tools need an active model mission to own their lifetime; ask the builder to run this tool")
+        result = await getattr(self.processes, operation)(**args)
+        return result if isinstance(result, str) else json.dumps(result)
+
+    async def process_start(self, argv):
+        return await self.managed_process("start", argv=argv)
+
+    async def process_poll(self, handle):
+        return await self.managed_process("poll", handle=handle)
+
+    async def process_exec(self, handle, argv):
+        return await self.managed_process("execute", handle=handle, argv=argv)
+
+    async def process_stop(self, handle):
+        return await self.managed_process("stop", handle=handle)
 
     async def search(self, query):
         if not query:
@@ -233,4 +265,6 @@ class Toolbox:
             session = await stack.enter_async_context(ClientSession(r, w))
             await session.initialize()
             result = await session.call_tool(name, arguments)
+            if result.isError:
+                raise ValueError("MCP tool failed: " + clean("\n".join(c.text for c in result.content if c.type == "text"))[:2000])
             return "\n".join(c.text for c in result.content if c.type == "text")

@@ -18,6 +18,7 @@ class TokenBudgets:
 
 @dataclass(frozen=True)
 class TokenPolicy:
+    optimization: str = "on"
     trim_level: bool = True
     epoch_compact: bool = True
     savings_profile: str = "full"
@@ -30,6 +31,7 @@ class TokenPolicy:
 
 
 DEFAULT_YAML = """# Ares token configuration
+optimization: auto
 trim_level: on
 epoch_compact: on
 savings_profile: full
@@ -80,6 +82,12 @@ def _read(path):
 
 def _merge(policy, data):
     fields = {}
+    optimization = data.get("optimization", policy.optimization)
+    if type(optimization) is bool:
+        optimization = "on" if optimization else "off"
+    if optimization not in {"on", "off", "auto"}:
+        raise ValueError("optimization must be on, off or auto")
+    fields["optimization"] = optimization
     for key in ("trim_level", "epoch_compact", "voice", "uptonow"):
         value = data.get(key, getattr(policy, key))
         if isinstance(value, str) and value in {"on", "off"}:
@@ -121,6 +129,30 @@ def load_token_policy(root):
     if local.resolve().is_relative_to(root.resolve()):
         return replace(_merge(base, _read(local)), configured=path.is_file() or local.is_file())
     return replace(base, configured=path.is_file())
+
+
+def effective_policy(root, state=None, size="small"):
+    policy = load_token_policy(root)
+    mode = (state or {}).get("token_optimization", policy.optimization)
+    if mode == "off" or mode == "auto" and size != "small":
+        return replace(policy, optimization=mode, trim_level=False, epoch_compact=False,
+                       savings_profile="standard", voice=False, resume_mode="full")
+    return replace(policy, optimization=mode)
+
+
+def save_optimization(root, mode):
+    from .storage import atomic_text
+
+    if mode not in {"on", "off", "auto"}:
+        raise ValueError("Use /token optimize on, off or auto")
+    path = root.resolve() / ".ares" / "config.yaml"
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("Token configuration must stay in the workspace")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=2):
+        data = _read(path)
+        data["optimization"] = mode
+        atomic_text(path, yaml.safe_dump(data, sort_keys=False))
 
 
 def apply_routing(config, policy):

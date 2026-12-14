@@ -34,7 +34,7 @@ def ready_brief(cfg, assessment, prompt):
         return True
     if re.search(r"(?im)^\s*(?:[-*]\s*)?Files:\s*\S.*$", prompt):
         return True
-    return len(prompt.split()) >= 75 and (
+    return assessment.size != "small" and len(prompt.split()) >= 75 and (
         len(re.findall(r"(?m)^\s*(?:#{1,4} |[-*] |\d+[.)] )\S", prompt)) >= 3
         or sum(bool(re.search(pattern, prompt, re.I)) for pattern in (
             r"\b(?:responsive|mobile|breakpoint|layout|typography|palette|motion)\b",
@@ -81,6 +81,7 @@ def choose(cfg, assessment, prompt, stats):
                 stats,
                 cfg.budget,
                 project=assessment.size,
+                focus=assessment.focus,
             )
         except ValueError:
             return default, "Direct build and verification. Check provider admission at execution."
@@ -123,7 +124,8 @@ def choose(cfg, assessment, prompt, stats):
             inputs = len(prompt.encode()) + 650 + len(deps) * 320
             try:
                 model = ranked(
-                    cfg, role, cfg.mode, inputs, stats, cfg.budget, project=assessment.size
+                    cfg, role, cfg.mode, inputs, stats, cfg.budget,
+                    project=assessment.size, focus=assessment.focus,
                 )[0]
             except ValueError:
                 break

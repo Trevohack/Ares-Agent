@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import __version__
 from .local_answers import cheap_reply as local_reply
-from .memory import continue_mission, local_status
+from .memory import continue_mission, delivery_report, local_status
+from .providers import inference_model
 from .security import clean
 from .settings import Config, home
 from .storage import Store
@@ -64,10 +65,10 @@ async def run_headless(store, cfg, pid):
         if t["output"]:
             print(f"\n{role}\n{t['output']}")
     print(f"\n{s['phase']} · {pid}\n{store.directory(pid) / 'uptonow.md'}")
-    if s["applied"]:
-        print(f"Applied {len(s['applied'])} file(s).")
+    if s["phase"] == "complete" and s["category"] == "development":
+        print(delivery_report(s))
     if s["phase"] == "complete" and pending(s):
-        print(f"Staged {len(pending(s))} file(s). Open with ares resume {pid} to review them.")
+        print(f"Open with ares resume {pid} to review the staged files.")
 
 
 def main(argv=None):
@@ -83,14 +84,18 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action")
     for action in ("doctor", "models", "history"):
         commands.add_parser(action)
-    setup = commands.add_parser("setup", help="Configure a provider or link a ChatGPT account")
-    setup.add_argument("provider", nargs="?", choices=("codex",))
+    setup = commands.add_parser("setup", help="Configure a provider or link a ChatGPT or Google account")
+    setup.add_argument("provider", nargs="?", choices=("codex", "google"))
     setup.add_argument(
         "--device-auth", action="store_true", help="Use the Codex device-code sign-in"
     )
     setup.add_argument(
-        "--model", action="append", default=[], help="Register a Codex model ID (repeatable)"
+        "--model", action="append", default=[], help="Register a Codex or Vertex AI model ID (repeatable)"
     )
+    setup.add_argument("--project", help="Google Cloud project ID or number")
+    setup.add_argument("--location", help="Google Vertex AI location (default: global)")
+    setup.add_argument("--model-garden", action="store_true", help="Use the Vertex AI chat completions endpoint")
+    setup.add_argument("--no-browser", action="store_true", help="Complete Google sign-in from another browser")
     config = commands.add_parser("config")
     config.add_argument("--provider", help="Select a named provider, or auto, for new projects")
     codex = commands.add_parser(
@@ -127,15 +132,26 @@ def main(argv=None):
         store = Store(args.home)
         act = args.action
         if act == "setup":
-            from .setup import setup_codex, wizard
+            from .setup import setup_codex, setup_google, wizard
 
+            google_flags = args.project or args.location or args.model_garden or args.no_browser
+            if google_flags and args.provider != "google":
+                parser.error("Google Cloud options require ares setup google")
+            if args.device_auth and args.provider != "codex":
+                parser.error("--device-auth requires ares setup codex")
             if args.provider == "codex":
                 models = asyncio.run(
                     setup_codex(cfg, store.home, device=args.device_auth, model_ids=args.model)
                 )
                 print("Connected ChatGPT via Codex for new projects: " + ", ".join(models))
-            elif args.device_auth or args.model:
-                parser.error("--device-auth and --model require ares setup codex")
+            elif args.provider == "google":
+                models = asyncio.run(setup_google(
+                    cfg, store.home, project=args.project or "", location=args.location or "",
+                    model_ids=args.model, openapi=args.model_garden, no_browser=args.no_browser,
+                ))
+                print("Connected Google Cloud for new projects: " + ", ".join(models))
+            elif args.model:
+                parser.error("--model requires ares setup codex or ares setup google")
             else:
                 asyncio.run(wizard(cfg, store.home))
         elif act == "codex":
@@ -186,10 +202,14 @@ def main(argv=None):
                 )
             )
         elif act == "models":
+            models = [
+                inference_model(cfg.connection(model.connection), model)
+                for model in cfg.selectable_models()
+            ]
             print(
                 "\n".join(
-                    f"{m.ref}  {m.tier}  context {m.window}  output {m.output}  quality {m.quality}/5"
-                    for m in cfg.selectable_models()
+                    f"{m.ref}  {m.tier}  context {m.window}  output up to {m.output}  quality {m.quality}/5"
+                    for m in models
                 )
                 or "No approved text models. Run ares setup."
             )

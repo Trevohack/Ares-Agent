@@ -421,6 +421,8 @@ def bounded_preview(text, budget=6500, *, tool=""):
 
 def focused_tool_result(text, query, *, tool="", policy=None, cache=None):
     """Fold optional output, leaving recovery and permissions to the caller."""
+    if policy is not None and policy.optimization == "off":
+        return text
     if policy is None or not policy.trim_level:
         return bounded_preview(text, tool=tool)
     ranked = (

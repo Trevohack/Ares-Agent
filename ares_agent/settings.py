@@ -16,6 +16,7 @@ from platformdirs import user_data_path
 from .config import atomic_json
 from .domain import Mode
 from .efficiency import styles
+from .google_provider import GOOGLE_PROTOCOLS, endpoint_project
 from .security import register_secret
 
 PRESETS = {
@@ -34,6 +35,17 @@ PRESETS = {
 }
 CODEX_ENDPOINT = "https://chatgpt.com"
 DEFAULT_RUN_SECONDS = 900
+
+
+def text_model(model_id: str, protocol: str) -> bool:
+    if re.search(r"(?:^|[-/])(?:tts|embedding|imagen|veo)(?:[-/]|$)", model_id, re.I):
+        return False
+    if protocol in {"gemini", "vertex-gemini"}:
+        return not re.search(
+            r"(?:^|[-/])(?:image|audio|live|computer-use|antigravity|deep-research)(?:[-/]|$)",
+            model_id, re.I,
+        )
+    return True
 
 
 def home() -> Path:
@@ -78,7 +90,7 @@ class Connection:
             raise ValueError(
                 "Endpoints require HTTPS, or HTTP on loopback, without embedded credentials"
             )
-        if self.protocol not in {"chat", "messages", "gemini", "codex"} or not re.fullmatch(
+        if self.protocol not in {"chat", "messages", "gemini", "codex"} | GOOGLE_PROTOCOLS or not re.fullmatch(
             r"[\w.-]{1,64}", self.name
         ):
             raise ValueError("Invalid connection name or protocol")
@@ -89,6 +101,10 @@ class Connection:
         ):
             raise ValueError("Invalid sharing or credential settings")
         self.endpoint = self.endpoint.rstrip("/")
+        if self.protocol in GOOGLE_PROTOCOLS:
+            endpoint_project(self.endpoint, self.protocol)
+            if self.key_env or self.keyring_ref:
+                raise ValueError("Google sign-in connections do not accept stored API keys")
         if self.protocol == "codex" and (
             self.endpoint != CODEX_ENDPOINT or self.key_env or self.keyring_ref
         ):
@@ -184,9 +200,19 @@ class Config:
     research_hosts: list[str] = field(default_factory=list)
     plugins: dict[str, list[str]] = field(default_factory=dict)
     mcp_servers: dict[str, list[str]] = field(default_factory=dict)
+    provider_parallelism: int = 2
+    verification_commands: list[list[str]] = field(default_factory=list)
 
     def validate(self):
         Mode(self.mode)
+        if type(self.provider_parallelism) is not int or not 1 <= self.provider_parallelism <= 4:
+            raise ValueError("provider_parallelism must be between 1 and 4")
+        if not isinstance(self.verification_commands, list) or any(
+            not isinstance(argv, list) or not argv or not all(
+                isinstance(arg, str) and arg and len(arg) < 4096 for arg in argv
+            ) for argv in self.verification_commands
+        ):
+            raise ValueError("verification_commands must contain nonempty argv arrays")
         if self.access_mode not in {"review", "full"}:
             raise ValueError("Access must be review or full")
         if type(self.auto_apply_new) is not bool:
@@ -220,7 +246,7 @@ class Config:
             raise ValueError("Preferred provider must be an approved connection")
 
     def project_providers(self) -> list[str]:
-        selected = self.only_model or self.base_model
+        selected = self.only_model or (self.base_model if self.mode != "AUTO" else "")
         model = next((m for m in self.selectable_models() if m.ref == selected), None)
         if model:
             return [model.connection]
@@ -235,7 +261,7 @@ class Config:
             for m in self.models
             if m.connection in approved
             and m.available
-            and not re.search(r"(?:^|[-/])(?:tts|embedding|imagen|veo)(?:[-/]|$)", m.id, re.I)
+            and text_model(m.id, self.connection(m.connection).protocol)
         ]
 
     def resolve_model(self, ref):

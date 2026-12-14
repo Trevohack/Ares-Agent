@@ -81,14 +81,68 @@ def _waiting(state):
     return ""
 
 
+def current_verification(state):
+    """Only use evidence for the current staged snapshot, even after a revision."""
+    check = state.get("verification") or {}
+    if not check or check.get("files") != {
+        path: change.get("hash") for path, change in state.get("changes", {}).items()
+    }:
+        return {}
+    return check
+
+
+def delivery_report(state):
+    """Describe the current build from saved files, checks and requirement records."""
+    staged = pending(state)
+    applied = {
+        name: change for name, change in state["applied"].items()
+        if name not in staged
+    }
+    lines = []
+    for label, files in (("Applied", applied), ("Awaiting file review", staged)):
+        if files:
+            names = [name if files[name]["after"] is not None else f"{name} (removed)" for name in sorted(files)]
+            suffix = f" and {len(names) - 6} more" if len(names) > 6 else ""
+            lines.append(f"{label} ({len(names)}) · " + ", ".join(names[:6]) + suffix)
+    if not lines:
+        lines.append("No file changes recorded.")
+    check = current_verification(state)
+    level = check.get("level")
+    if check.get("status") == "passed" and level == "runtime":
+        lines.append("Runtime checks passed.")
+    elif check.get("status") == "passed" and level == "static":
+        lines.append("Static checks passed. Runtime acceptance remains unverified.")
+    else:
+        lines.append("No successful acceptance check recorded.")
+    requirements = state.get("requirements") or []
+    if requirements:
+        accepted = sum(r["state"] == "verified" for r in requirements)
+        reviewed = sum(
+            r["state"] != "verified" and (r.get("review") or {}).get("status") == "satisfied"
+            for r in requirements
+        )
+        lines.append(f"Prompt requirements · {accepted}/{len(requirements)} verified · {reviewed} more assessed as satisfied by reviewers.")
+        open_items = [
+            r for r in requirements if r["state"] != "verified"
+            and (r.get("review") or {}).get("status") != "satisfied"
+        ]
+        for r in open_items[:3]:
+            lines.append(f"Open acceptance · {r['id']} · {_excerpt(r['text'], 96)}")
+        if len(open_items) > 3:
+            lines.append(f"{len(open_items) - 3} more open. /tasks coverage shows the full list.")
+    return clean("\n".join(lines))
+
+
 def mission_status(state, workspace):
     ready = sum(t["state"] == "complete" for t in state["tasks"].values())
     staged = len(pending(state))
     phase = state["phase"]
-    if phase == "complete" and (staged or state.get("journal")):
-        phase = "Verification complete · file review pending"
-    elif phase == "complete":
-        phase = "Complete"
+    if phase == "complete":
+        check = current_verification(state)
+        runtime = check.get("level") == "runtime" and check.get("status") == "passed"
+        phase = "Complete" if runtime else "Workflow finished · runtime acceptance unverified"
+        if staged or state.get("journal"):
+            phase += " · file review pending"
     lines = [
         f"{state['title']} · {workspace.name} · {phase}",
         f"{ready}/{len(state['tasks'])} steps complete · {staged} {'file' if staged == 1 else 'files'} staged · {len(state['applied'])} applied",
@@ -144,8 +198,13 @@ def project_context(store, root, parent=None):
             result["other_files"] = len(paths) - 8
     if wait := _waiting(state):
         result["waiting_for"] = _excerpt(wait, 360)
-    if state["evidence"]:
-        result["verification"] = _excerpt(state["evidence"][-1], 240)
+    check = current_verification(state)
+    if check:
+        evidence = check.get("evidence") or []
+        detail = evidence[-1] if evidence else ""
+        result["verification"] = _excerpt(
+            f"{check.get('level', 'unverified')} {check.get('status', 'unknown')} · {detail}", 240
+        )
     if state.get("clarifications"):
         result["decisions"] = [
             [_excerpt(item["question"], 140), _excerpt(item["answer"], 140)]

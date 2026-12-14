@@ -49,7 +49,7 @@ FONT = {
 }
 HELMET = Path(__file__).with_name("helmet.txt").read_text(encoding="utf-8").splitlines()
 INPUT_HINT = "Enter send  ·  Tab complete  ·  @ files  ·  F5 rewind  ·  Ctrl+Q quit"
-EMPTY_STATE = {}
+EMPTY_STATE: dict = {}
 PULSES = {
     "ARCHITECT": ("λ ", "/λ", "λ/", " λ"),
     "BUILDER": ("╵", "♨", "╽", "♨"),
@@ -520,7 +520,11 @@ class Terminal(App):
             bar.count = max(len(self.turns), sum(t["state"] == "complete" for t in state["tasks"].values()))
             bar.refresh()
         phase = state.get("phase")
-        won = mission and phase == "complete" and not pending(state) and not state.get("journal")
+        verified = (
+            state.get("verification", {}).get("level") == "runtime"
+            and state.get("verification", {}).get("status") == "passed"
+        )
+        won = mission and phase == "complete" and not pending(state) and not state.get("journal") and verified
         if won and self.last_fx_phase and self.last_fx_phase != "complete" and self.celebrated != pid:
             self.celebrated = pid
             self.victory_at = now
@@ -830,7 +834,15 @@ class Terminal(App):
         state = getattr(self.control, "state", None)
         if len(self.screen_stack) != 1 or not state:
             return
-        items = [(r, f"{r:<13}  {t['state']}") for r, t in state["tasks"].items()]
+        hive = state.get("hive") or {}
+        workers_by_task = {w.get("task_id"): w for w in (hive.get("workers") or {}).values()}
+        items = [
+            (
+                r,
+                f"{r:<13}  {(workers_by_task[r]['name'] + '  ') if r in workers_by_task else ''}{t.get('lifecycle', t['state'])}",
+            )
+            for r, t in state["tasks"].items()
+        ]
 
         def inspect(role):
             if role is None or self.control.pid != state["id"]:
@@ -838,11 +850,21 @@ class Terminal(App):
             task = self.control.state["tasks"].get(role)
             if task is None:
                 return
-            lines = [f"State  {task['state']}", f"Model  {task['model'] or 'unassigned'}"]
+            w = workers_by_task.get(role)
+            lines = []
+            if w:
+                lines.append(f"Worker  {w.get('name')} ({w.get('worker_id')}) · Role {w.get('parent_role')}")
+                lines.append(f"Complexity  {w.get('complexity_score', 0):.0f}/100")
+            lines.extend([
+                f"State  {task.get('lifecycle', task['state'])}",
+                f"Model  {task['model'] or 'unassigned'}",
+            ])
             if task["deps"]:
                 lines.append("Depends on  " + ", ".join(task["deps"]))
             if task.get("paths"):
                 lines.extend(["", "Assigned files", *task["paths"]])
+            if rd := (hive.get("routing_decisions") or {}).get(role):
+                lines.extend(["", "Routing rationale", rd.get("explanation", "")])
             question = task.get("pending_question") or {}
             workspace = task.get("pending_workspace") or {}
             detail = (

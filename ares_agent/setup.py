@@ -3,9 +3,10 @@
 import getpass
 import hashlib
 import re
+from dataclasses import replace
 from uuid import uuid4
 
-from .providers import Transport
+from .providers import ModelCatalog, Transport
 from .settings import CODEX_ENDPOINT, PRESETS, Connection, Model
 
 
@@ -72,20 +73,20 @@ async def setup_codex(cfg, directory, *, device=False, model_ids=(), login_if_ne
     advanced = balanced.removesuffix("-sol") + "-astra"
     if advanced not in available:
         advanced = newest("astra")
-    fast = newest("luna") or newest("terra")
+    fast = [newest("luna"), newest("terra", "terres")]
     profiles = {
         name: tier
-        for name, tier in ((fast, "fast"), (balanced, "balanced"), (advanced, "advanced"))
+        for name, tier in [
+            (balanced, "balanced"), (advanced, "advanced"), *((name, "fast") for name in fast),
+        ]
         if name
     }
     kept = [m.id for m in cfg.models if m.connection == "codex" and m.id in available]
     selected = tuple(
-        dict.fromkeys(model_ids or [balanced, *(name for name in (advanced, fast) if name), *kept])
+        dict.fromkeys(model_ids or [*profiles, *kept])
     )
     if set(selected) - available.keys():
         raise ValueError("Select an available model from ares codex models")
-    from dataclasses import replace
-
     registry = [m for m in cfg.models if m.connection != "codex"]
     for model_id in selected:
         record = available[model_id]
@@ -99,7 +100,7 @@ async def setup_codex(cfg, directory, *, device=False, model_ids=(), login_if_ne
         )
         tier = profiles.get(
             model_id,
-            {"sol": "balanced", "astra": "advanced", "terra": "fast", "luna": "fast"}.get(
+            {"sol": "balanced", "astra": "advanced", "terra": "fast", "terres": "fast", "luna": "fast"}.get(
                 model_id.rsplit("-", 1)[-1], "standard"
             ),
         )
@@ -140,9 +141,82 @@ async def setup_codex(cfg, directory, *, device=False, model_ids=(), login_if_ne
     return selected
 
 
+async def setup_google(
+    cfg, directory, *, project="", location="", model_ids=(), openapi=False, no_browser=False
+):
+    from .google_provider import (
+        GoogleCredentials,
+        GoogleSignInRequired,
+        endpoint,
+        login,
+        validate_model,
+    )
+
+    protocol = "vertex-chat" if openapi else "vertex-gemini"
+    name = "google-model-garden" if openapi else "google"
+    existing = next((c for c in cfg.connections if c.name == name), None)
+    if existing and existing.protocol != protocol:
+        raise ValueError(f"The connection name {name} is already used by another provider")
+    if existing:
+        saved_project, _, saved_location = existing.endpoint.split("/projects/", 1)[1].partition("/locations/")
+        saved_location = saved_location.split("/", 1)[0]
+    else:
+        saved_project, saved_location = "", "global"
+    project = project or choose("Google Cloud project ID", saved_project)
+    location = location or choose("Vertex AI location", saved_location)
+    url = endpoint(project, location, protocol)
+    model_ids = model_ids or choose(
+        "Vertex AI model IDs (comma separated)",
+        ", ".join(m.id for m in cfg.models if m.connection == name),
+    ).split(",")
+    selected = tuple(dict.fromkeys(value.strip() for value in model_ids if value.strip()))
+    if not selected:
+        raise ValueError("Enter at least one Vertex AI model ID")
+    for model_id in selected:
+        validate_model(model_id, protocol)
+    if choose(f"Allow project context to reach {url} and use its Google Cloud billing? [y/N]", "n").lower() not in {"y", "yes"}:
+        raise ValueError("Connection setup cancelled.")
+    credentials = GoogleCredentials()
+    try:
+        await credentials.token()
+    except GoogleSignInRequired:
+        if choose("Start Google sign-in? This may replace existing local ADC. [y/N]", "n").lower() not in {"y", "yes"}:
+            raise ValueError("Google connection setup cancelled.")
+        await login(no_browser=no_browser)
+        await credentials.token()
+
+    registered = {m.id: m for m in cfg.models if m.connection == name}
+    registry = [m for m in cfg.models if m.connection != name]
+    for model_id in selected:
+        model = registered.get(model_id)
+        if model:
+            registry.append(replace(model, available=True))
+        else:
+            # Discovery is project-specific. Use conservative local limits until configured.
+            registry.append(Model(
+                name, model_id, window=32768, output=4096,
+                capabilities=[] if openapi else ["json", "vision"],
+                tier="fast" if "flash" in model_id else "standard",
+            ))
+    update = replace(
+        cfg, models=registry,
+        connections=[c for c in cfg.connections if c.name != name]
+        + [Connection(name, protocol, url, approved=True)],
+        preferred_provider=name, base_model="", only_model="",
+    )
+    update.save(directory)
+    cfg.connections, cfg.models = update.connections, update.models
+    cfg.select_provider(name)
+    print("Google sign-in checked. Model access will be checked on the first request.")
+    return tuple(f"{name}/{model_id}" for model_id in selected)
+
+
 async def wizard(cfg, directory, transport=None):
-    print("ARES AGENT   /   PROVIDER SETUP\n" + "  ".join(("codex", *PRESETS)))
+    print("ARES AGENT   /   PROVIDER SETUP\n" + "  ".join(("codex", "google", *PRESETS)))
     preset = choose("Provider", "openai").lower()
+    if preset == "google":
+        await google_wizard(cfg, directory)
+        return
     if preset == "codex":
         if choose(
             "Allow new Ares projects to use the signed-in ChatGPT account? [y/N]", "n"
@@ -206,7 +280,8 @@ async def wizard(cfg, directory, transport=None):
                 raise ValueError("Select at least one model")
             print(f"Registry metadata for {name}. Enter known limits and prices.")
             window = int(choose("Context window tokens", str(window or 8192)))
-            output = int(choose("Maximum output per call", str(min(2048, window // 4))))
+            default_output = records.output_limit(name, window) if isinstance(records, ModelCatalog) else min(2048, window // 4)
+            output = int(choose("Maximum output per call", str(default_output)))
             quality = int(choose("Quality preference (1–5)", "3"))
             ip = choose("USD per million input tokens (blank if unknown)")
             op = choose("USD per million output tokens (blank if unknown)")
@@ -248,3 +323,11 @@ async def wizard(cfg, directory, transport=None):
         if backend and ref:
             backend.delete_password("ares-agent", ref)
         raise
+
+
+async def google_wizard(cfg, directory):
+    backend = choose("Google model API (gemini / model-garden)", "gemini")
+    if backend not in {"gemini", "model-garden"}:
+        raise ValueError("Select gemini or model-garden")
+    models = await setup_google(cfg, directory, openapi=backend == "model-garden")
+    print("Connected Google Cloud for new projects: " + ", ".join(models))

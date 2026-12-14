@@ -50,7 +50,7 @@ def current_blocker(state, role):
 def next_role(state):
     tasks = state["tasks"]
     if state["phase"] == "complete":
-        return "Review verified results"
+        return "Review results and acceptance"
     for role, task in tasks.items():
         if task["state"] != "complete" and all(
             tasks.get(dep, {}).get("state") == "complete" for dep in task["deps"]
@@ -61,13 +61,19 @@ def next_role(state):
 
 
 def hot_summary(state, entries):
+    from .memory import current_verification
+
     role = next_role(state)
     assignment = task_assignment(state, role)
     completed = sum(task["state"] == "complete" for task in state["tasks"].values())
-    verified = state["tasks"].get("VERIFIER", {}).get("state") == "complete"
+    check = current_verification(state)
     works = f"{completed}/{len(state['tasks'])} tasks complete"
-    if verified:
-        works += ", verified"
+    if check.get("status") == "passed" and check.get("level") in {"static", "runtime"}:
+        works += f", {check['level']} checks passed"
+    elif check.get("status") == "failed":
+        works += ", checks failed"
+    elif state["phase"] == "complete":
+        works += ", unverified"
     pointers = [f"{r}=W-{seq}" for seq, r, _ in entries[:3]]
     blockers = [f"B-{r}" for r in (*state["tasks"], "MISSION") if current_blocker(state, r)]
     title = prefix(one_line(state["title"]), 68)
@@ -107,7 +113,9 @@ def cold_entry(seq, role, state, body, changed):
     if not card.endswith(suffix):
         card = prefix(f"{role} {summary}", CARD_LIMIT - len(suffix)) + suffix
     assignment = prefix(one_line(task_assignment(state, role)), 440)
-    files = prefix(", ".join(one_line(path) for path in changed or task.get("paths", ())), 600)
+    # A resumed task can have earlier staged batches outside this commit's diff.
+    paths = (task.get("handoff") or {}).get("files") or changed or task.get("paths", ())
+    files = prefix(", ".join(one_line(path) for path in paths), 600)
     tested = role == "VERIFIER" and task.get("state") == "complete"
     lines = [
         f"### [{handle}] {role} · {assignment}",

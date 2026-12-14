@@ -23,6 +23,9 @@ class Kind(StrEnum):
     REVIEW = "review.completed"
     PLUGIN = "plugin.active"
     CHECK_FAILED = "check.failed"
+    RETRYING = "task.retrying"
+    RECOVERING = "task.recovering"
+    WAITING = "task.waiting"
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,14 @@ class Decision:
 class Bus:
     def __init__(self) -> None:
         self.queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=128)
+        self.dropped = 0
 
     async def send(self, kind: Kind, role: str, text: str):
-        await self.queue.put(Event(kind, role, text))
+        # State and durable events live in Store. Rendering must never stall inference.
+        if self.queue.full():
+            self.dropped += 1
+            if kind == Kind.STREAM:
+                return
+            self.queue.get_nowait()
+            self.queue.task_done()
+        self.queue.put_nowait(Event(kind, role, text))

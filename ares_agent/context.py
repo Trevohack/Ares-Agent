@@ -163,6 +163,46 @@ def fit_text(text, limit):
     return text[:lo]
 
 
+def add_worker_messages(fixed, state, role, limit, retain):
+    from .hive.bus import worker_messages
+
+    messages = worker_messages(state.get("team_messages", ()), role, state["tasks"][role]["deps"])
+    if not messages:
+        return
+    # Keep recent handoffs even if the entire inbox cannot fit. Leave space for source.
+    available = min(3200, (limit - json_size(fixed)) // 2) - json_size({"team_messages": []}) - 1
+    selected = []
+    for msg in reversed(messages):
+        entry = {
+            "sender": msg["sender"], "topic": msg.get("topic") or msg.get("type"),
+            "message": msg.get("body") or msg.get("message", ""),
+        }
+        for key in ("paths", "payload"):
+            if msg.get(key):
+                entry[key] = msg[key]
+        if json_size(entry) + 1 > available:
+            if selected:
+                continue
+            full = compact_json(entry)
+            entry = {"sender": msg["sender"], "topic": entry["topic"], "message": "", "excerpt": True}
+            if retain:
+                entry["handle"] = "0" * 64
+            remaining = available - json_size(entry) - 1
+            if remaining < 32:
+                continue
+            entry["message"] = fit_text(msg.get("body") or msg.get("message", ""), remaining)
+            if retain:
+                handle = archive_result(retain, full)
+                if handle:
+                    entry["handle"] = handle
+                else:
+                    del entry["handle"]
+        available -= json_size(entry) + 1
+        selected.append(entry)
+    if selected:
+        fixed["team_messages"] = list(reversed(selected))
+
+
 def lock_metadata(body, checksum):
     """Describe a generated npm tree without interpreting it as verification evidence."""
     try:
@@ -263,10 +303,19 @@ class ContextBroker:
             "requirements": requirement_refs(prompt, state["requirements"]),
             "dependencies": t["deps"],
         }
+        fixed["acceptance_status"] = {
+            r["id"]: {"state": r.get("state", "pending"), "evidence": r.get("evidence", "")}
+            for r in state["requirements"] if r.get("state", "pending") not in {"pending", "in progress"}
+        }
+        if not fixed["acceptance_status"]:
+            fixed.pop("acceptance_status")
+        if t.get("interrupted_response"):
+            fixed["interrupted_response"] = t["interrupted_response"]
         if worklog := state.get("resume_worklog"):
             fixed["resume_worklog"] = worklog
         if t.get("assignment"):
-            fixed.update(work_item=t["assignment"], owned_paths=t["paths"])
+            fixed["work_item"] = t["assignment"]
+            fixed["reference_paths" if role.startswith("SPECIALIST-") else "owned_paths"] = t["paths"]
         if t.get("repair_findings"):
             fixed["repair_findings"] = t["repair_findings"]
             if t.get("paths"):
@@ -318,9 +367,41 @@ class ContextBroker:
         if memory := state.get("project_memory"):
             if json_size(fixed) + json_size({"project_memory": memory}) + 1 <= limit:
                 fixed["project_memory"] = memory
+        add_worker_messages(fixed, state, role, limit, retain)
+        handoff_metadata = {
+            dep: {k: v for k, v in state["tasks"][dep].get("handoff", {}).items() if k != "summary"}
+            for dep in t["deps"] if state["tasks"].get(dep, {}).get("handoff")
+        }
+        if handoff_metadata and json_size(fixed) + json_size({"handoff_metadata": handoff_metadata}) < limit:
+            fixed["handoff_metadata"] = handoff_metadata
         for key in ("implementation_contract", "failure_notes", "approved_blocks"):
             if state.get(key) and json_size(fixed) + json_size({key: state[key]}) + 1 <= limit:
                 fixed[key] = state[key]
+        hive = state.get("hive") or {}
+        if hive:
+            workers = hive.get("workers") or {}
+            worker = next((w for w in workers.values() if w.get("task_id") == role), None)
+            if worker:
+                w_info = {
+                    "id": worker.get("worker_id", ""),
+                    "name": worker.get("name", role),
+                    "role": worker.get("parent_role", role),
+                    "acceptance_criteria": worker.get("acceptance_criteria", ())[:4],
+                }
+                if json_size(fixed) + json_size({"worker_identity": w_info}) + 8 <= limit:
+                    fixed["worker_identity"] = w_info
+            if contracts := hive.get("interface_contracts"):
+                if json_size(fixed) + json_size({"interface_contracts": contracts}) + 8 <= limit:
+                    fixed["interface_contracts"] = contracts
+            if assets := hive.get("assets"):
+                if json_size(fixed) + json_size({"asset_manifest": assets[:8]}) + 8 <= limit:
+                    fixed["asset_manifest"] = assets[:8]
+            if handoffs := [
+                h for h in (hive.get("handoffs") or ())
+                if h.get("task_id") in t.get("deps", ()) or h.get("task_id") == "ARCHITECT"
+            ][-4:]:
+                if json_size(fixed) + json_size({"hive_handoffs": handoffs}) + 8 <= limit:
+                    fixed["hive_handoffs"] = handoffs
         hashes = {}
         if state["category"] == "conversation" and not ask and "@" not in prompt:
             self.add_handoff(
@@ -347,7 +428,9 @@ class ContextBroker:
                 references.append(name)
         references = list(dict.fromkeys(name.replace("\\", "/").removeprefix("./") for name in references))
         explicit = [name for name in references if name not in state["changes"]]
-        orienting = bool(fixed.get("resume_worklog")) and not (references or ask)
+        orienting = bool(fixed.get("resume_worklog")) and not (references or ask) and not (
+            policy is not None and policy.optimization == "off"
+        )
         requested = {*explicit, *(re.sub(r"#L\d+-L\d+$", "", name) for name in ask)}
         files = [] if orienting else inventory(root, requested=requested)
         if orienting:
@@ -390,6 +473,15 @@ class ContextBroker:
             for name, change in state["changes"].items()
             if reviewing and (not t.get("paths") or name in t["paths"])
         }
+        # On an explicit read, show new files as the actual staged source. The
+        # initial unified diff is an equivalent view, but repeating it can leave
+        # a reviewer waiting for files which are deliberately absent on disk.
+        if role == "REVIEWER" or role.startswith("CHECK-"):
+            for name in ask:
+                if name in diffs and Path(name).name != "package-lock.json":
+                    change = state["changes"][name]
+                    if "before" in change and change["before"] is None and change["after"] is not None:
+                        del diffs[name]
         requested_diffs = {name: diffs[name] for name in ask if name in diffs}
         staged = {}
         pages = {}
@@ -403,19 +495,18 @@ class ContextBroker:
                 else:
                     try:
                         staged[name] = requested_page(name, body, match)
+                        staged[name]["sha256"] = digest(body.encode())
                     except WorkspaceIssue as exc:
                         unavailable(exc)
                 continue
-            if (
-                path == "handoff:ARCHITECT"
-                and state["tasks"].get("ARCHITECT", {}).get("state") == "complete"
-            ):
-                pages[name] = requested_page(name, state["tasks"]["ARCHITECT"]["output"], match)
+            if path.startswith("handoff:") and path[8:] in state["tasks"]:
+                pages[name] = requested_page(name, state["tasks"][path[8:]]["output"], match)
                 continue
             if match and (path in files or path in explicit or identify(path)):
                 try:
                     body, _ = read_text(root, path)
                     pages[name] = requested_page(name, body, match)
+                    pages[name]["sha256"] = digest(body.encode())
                 except (OSError, WorkspaceIssue) as exc:
                     unavailable(exc if isinstance(exc, WorkspaceIssue) else f"{path}: source unavailable")
                 continue
@@ -667,13 +758,14 @@ class ContextBroker:
             room = limit - json_size(fixed)
             if required:
                 room //= len(names) - index
-            item = {"path": name, "excerpt": "", "partial": True}
+            item = {"path": name, "excerpt": "", "partial": True, "sha256": h}
             budget = room - json_size(item) - bool(sources) + 2
             if budget < 2:
                 if required:
                     raise ValueError("Requested sources exceed the selected context limit")
                 continue
-            chars = budget - 2 if required else min(3600, budget - 2)
+            uncompressed = policy is not None and not policy.trim_level
+            chars = budget - 2 if required or uncompressed else min(3600, budget - 2)
             key = (name, h, tuple(sorted(words)), chars)
             with self.cache_lock:
                 if key not in self.cache:
@@ -722,7 +814,7 @@ class ContextBroker:
                 budget = min(cap, room() - bool(values))
                 if budget < 24:
                     break
-                rendered = fit_text(compact_log(note), budget)
+                rendered = fit_text(note if policy is not None and not policy.epoch_compact else compact_log(note), budget)
                 if policy is not None and policy.epoch_compact and retain is not None:
                     trimmed = focus_lines(note, query, limit=min(900, budget), aged=True)
                     if fold_wins(rendered, trimmed, cache, pointer_bytes=100):
@@ -763,13 +855,14 @@ class ContextBroker:
                 baseline = room()
                 handoffs[name] = ""
                 allowance = (baseline // (2 if diffs else 1)) // (len(dependencies) - index)
-                budget = min(4502, allowance - (baseline - room()) + 2)
+                uncompressed = policy is not None and not policy.epoch_compact
+                budget = min(limit if uncompressed else 4502, allowance - (baseline - room()) + 2)
                 if budget < 24:
                     handoffs.pop(name)
                     continue
                 full = state["tasks"][name]["output"]
                 original = full
-                if name == "ARCHITECT" and state["tasks"][role].get("paths"):
+                if name == "ARCHITECT" and state["tasks"][role].get("paths") and not uncompressed:
                     if any(
                         k.startswith("handoff:ARCHITECT") for k in fixed.get("source_pages", {})
                     ):
@@ -782,7 +875,7 @@ class ContextBroker:
                             fixed.update(reference)
                             budget = min(budget, room() + 2, 2202)
                             full = excerpted
-                selected = fit_text(compact_evidence(full), budget)
+                selected = fit_text(full if uncompressed else compact_evidence(full), budget)
                 if policy is not None and policy.epoch_compact and retain is not None:
                     lines = full.splitlines(keepends=True)
                     # Keep initial report or best query-matching lines. A named
@@ -833,7 +926,7 @@ class ContextBroker:
             peers = len(requested) - index if index < len(requested) else len(contents) - index
             budget = max(0, limit - json_size(fixed)) // peers + 2
             original = diffs[name]
-            if name in requested:
+            if name in requested or policy is not None and not policy.trim_level:
                 delta = original
             elif policy is not None and policy.trim_level:
                 context = compact_diff(original, context=3)

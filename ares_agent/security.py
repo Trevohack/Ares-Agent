@@ -55,6 +55,7 @@ SUFFIXES = {
     ".html",
     ".htm",
     ".sql",
+    ".prisma",
     ".rs",
     ".go",
     ".java",

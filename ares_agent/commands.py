@@ -26,6 +26,10 @@ COMMANDS = [
         ("/caveman", "Use terse responses with technical details intact", "[status | off | ultra]"),
         ("/ultracave", "Use short bullets with technical details intact", "[status | off]"),
         ("/usage", "Efficiency, context, cache, retries and timings by role"),
+        ("/token", "Effective token optimization policy", "[status | optimize on|off|auto]"),
+        ("/health", "Provider readiness and verification configuration"),
+        ("/diagnose", "Task blockers, recovery actions and verification evidence"),
+        ("/trace", "Recent persisted execution events", "[role]"),
         ("/time", "Worker and model request timings"),
         (
             "/model",
@@ -35,6 +39,7 @@ COMMANDS = [
         ("/access", "Choose workspace publishing permissions", "[review | full]"),
         ("/museum", "Search past failures and fixes", "[search]"),
         ("/blocks", "Review repeated sandbox commands", "[approve id]"),
+        ("/skills", "Review learned workflows and usage", "[list | show | approve | disable] [name]"),
         ("/rules", "Inspect quarterly prompt-rule observations", "[YYYY-QN]"),
         ("//model", "Model routing alias"),
         ("/new", "Start a new session"),
@@ -55,7 +60,15 @@ COMMANDS = [
         ("/memory", "Inspect or search project memory and workspace notes", "[search]"),
         ("/remember", "Save a workspace decision or preference", "<note>"),
         ("/agents", "Inspect agent assignments"),
-        ("/tasks", "Show dependency board"),
+        ("/hive", "View the HIVE worker hierarchy and mission complexity"),
+        ("/workers", "Inspect active and queued HIVE workers"),
+        ("/worker", "Inspect a specific worker by name or ID", "<name>"),
+        ("/graph", "View the task dependency DAG"),
+        ("/routing", "Explain model routing assignments", "[explain]"),
+        ("/journal", "View the shared mission journal (uptonow.md)"),
+        ("/parallel", "Inspect or configure mission worker concurrency", "[N]"),
+        ("/mission", "Pause, resume or replay mission execution", "[pause | resume | replay]"),
+        ("/tasks", "Show dependency board, prompt coverage or check evidence", "[coverage | evidence | verify REQ-ID number]"),
         ("/learning", "Manage local reusable lessons", "[add | approve | edit | disable | remove]"),
         (
             "/budget",
@@ -73,7 +86,7 @@ COMMANDS = [
         (
             "/config",
             "Provider setup and preferences",
-            "[setup | codex | provider <name|auto> | auto-apply <on|off>]",
+            "[setup | codex | google | provider <name|auto> | auto-apply <on|off>]",
         ),
         ("/help", "Search the command registry", "[text]"),
         ("/launch", "Accept the proposed project title", "[title]"),
@@ -135,9 +148,12 @@ def arguments(command, completed, *, models=(), plugins=(), apps=()):
     if completed:
         return ()
     return {
+        "/skills": ("list", "show", "approve", "disable"),
         "/access": ("review", "full"),
         "/concise": ("normal", "concise", "terse", "ultra"),
         "/budget": ("tokens", "seconds", "off"),
         "/snap": ("restore",),
+        "/routing": ("explain",),
+        "/mission": ("pause", "resume", "replay"),
         "/config": ("setup", "codex", "provider", "motion", "auto-apply", "auto-title"),
     }.get(command, ())
