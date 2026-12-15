@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -49,7 +50,7 @@ from .plugins import status as plugin_status
 from .providers import ProviderError, Transport
 from .routing import assess, plan
 from .security import clean
-from .settings import DEFAULT_RUN_SECONDS, Model, bounded
+from .settings import DEFAULT_RUN_SECONDS, bounded
 from .storage import requirements, totals_text
 from .token_metrics import estimate_tokens
 from .toolbox import TOOLS, Toolbox
@@ -115,7 +116,7 @@ class Controller:
             for p in c.connections
         ]
         if not c.connections:
-            providers.append("○ No providers · /config setup")
+            providers.append("○ No providers · /connect")
         rows = [
             ("WORKSPACE", self.root.name),
             ("SESSION", "New mission"),
@@ -499,11 +500,15 @@ class Controller:
             raise ValueError(
                 "A mission is running. Use /btw for a side question or /stop to pause."
             )
-        if not any(c.approved for c in self.cfg.connections) or not self.cfg.models:
+        if not self.cfg.selectable_models():
+            if hasattr(self.app, "restore_draft"):
+                self.app.restore_draft(text)
             self.app.write(
-                "Connect your first model with /config setup. The setup wizard tests the endpoint and asks which model to use.",
+                "No text model available. Use /connect to select a provider or /config setup for advanced settings.",
                 "SETUP",
             )
+            if hasattr(self.app, "decide"):
+                await self.cmd_connect("")
             return
         self.app.write(text, "YOU")
         if (
@@ -794,6 +799,11 @@ class Controller:
             lines.append("\nLatest output:\n" + clean(out)[:1000])
         return "\n".join(lines)
 
+    async def cmd_map(self, arg):
+        if arg:
+            raise ValueError("Use /map or F8 to toggle the agent map.")
+        self.app.action_agent_map()
+
     async def cmd_graph(self, arg):
         from graphlib import TopologicalSorter
 
@@ -908,6 +918,106 @@ class Controller:
         self.app.query_one("#feed", RichLog).clear()
         return f"Project folder created\n{target}\nWhat are we building?"
 
+    async def cmd_connect(self, arg):
+        from .quick_connect import provider_choices
+
+        if arg and arg not in provider_choices(self.cfg).values():
+            raise ValueError("Use /connect [provider]. Never paste credentials into the prompt.")
+        if self.active():
+            raise ValueError("Pause the mission before setting up a provider.")
+        if self.decision_lock.locked() or any(
+            t and not t.done() for t in (self.approval_task, self.tool_run)
+        ):
+            raise ValueError("Finish the current terminal operation first.")
+        self.approval_task = asyncio.create_task(self.choose_connection(arg))
+
+    async def choose_connection(self, name):
+        from textual.app import SuspendNotSupported
+
+        from .quick_connect import choose_model, offered_models, provider_choices, save_choice
+        from .settings import GOOGLE_PROTOCOLS, PRESETS, Connection
+        from .setup import wizard
+
+        try:
+            if not name:
+                options = provider_choices(self.cfg)
+                selected = await self.decide(Decision(
+                    "Connect a model", "Choose a saved connection, sign in, or add a provider.",
+                    (*options, "Cancel"), choose_any=True, start_first=True,
+                ))
+                name = options.get(selected)
+                if not name:
+                    return
+            conn = next((c for c in self.cfg.connections if c.name == name), None)
+            if conn and not conn.approved:
+                raise ValueError("This connection is disabled. Review the provider in /config setup.")
+            registered = {m.id: m for m in self.cfg.selectable_models() if m.connection == name}
+            login = (
+                "codex" if conn and conn.protocol == "codex" else
+                "google" if conn and conn.protocol in GOOGLE_PROTOCOLS else
+                name if not conn and name in {"codex", "google"} else None
+            )
+            if registered:
+                action = await self.decide(Decision(
+                    name, "Saved models can be selected offline.",
+                    ("Choose saved model", "Sign in again" if login else "Browse live catalog", "Cancel"),
+                    choose_any=True,
+                ))
+                if action == "Choose saved model":
+                    model = await choose_model(self.decide, name, registered)
+                    if model:
+                        save_choice(self.cfg, self.store.home, conn, model)
+                        self.render_dashboard()
+                        self.app.write(f"Selected {model.ref} for new missions.", "/connect")
+                    return
+                if action not in {"Sign in again", "Browse live catalog"}:
+                    return
+            if login:
+                selected = await self.decide(Decision(
+                    "Connect account", f"Use {name} for new missions and share project context with this provider?",
+                    ("Continue", "Cancel"),
+                ))
+                if selected == "Continue":
+                    result = await self.cmd_config(login)
+                    self.app.write(result, "/connect")
+                    self.app.open_models()
+                return
+            if not conn:
+                protocol, url, env = PRESETS[name]
+                if not url or (env and not os.getenv(env)):
+                    hint = f"Set {env} before starting Ares or use the terminal wizard for keyring storage." if env else "Configure a custom API URL and credentials in the terminal wizard."
+                    if await self.decide(Decision(name, hint, ("Open setup", "Cancel"))) == "Open setup":
+                        with self.app.suspend():
+                            await wizard(self.cfg, self.store.home, self.transport, preset=name)
+                        self.render_dashboard()
+                        self.app.open_models()
+                    return
+                conn = Connection(name, protocol, url, key_env=env, approved=True)
+            auth = f" using {conn.key_env}" if conn.key_env else ""
+            if await self.decide(Decision(
+                f"Connect {name}",
+                f"List models at {conn.endpoint}{auth}? Selecting a model allows sharing prompts and project files with this provider.",
+                ("List models", "Cancel"),
+            )) != "List models":
+                return
+            self.app.write(f"Reading {name} model catalog…", "/connect")
+            async with asyncio.timeout(30):
+                records = await (self.transport or Transport()).discover(conn)
+            offers = await asyncio.to_thread(offered_models, conn, records)
+            model = await choose_model(self.decide, name, offers)
+            if model:
+                save_choice(self.cfg, self.store.home, conn, model)
+                self.render_dashboard()
+                self.app.write(f"Connected {model.ref} for new missions. /model auto restores team routing.", "/connect")
+        except SuspendNotSupported:
+            self.app.write("Run ares setup in a terminal to finish connecting.", "/connect")
+        except (httpx.TransportError, OSError, EOFError) as exc:
+            self.app.write(f"Connection failed ({type(exc).__name__}). Check the endpoint and retry /connect.", "/connect")
+        except (ValueError, ProviderError) as exc:
+            self.app.write(clean(str(exc)), "/connect")
+        except (KeyError, TypeError, AttributeError):
+            self.app.write("Unsupported provider catalog. Check the endpoint in /config setup.", "/connect")
+
     async def cmd_models(self, arg):
         if arg.startswith("refresh "):
             provider = arg.removeprefix("refresh ").strip()
@@ -919,6 +1029,8 @@ class Controller:
             return f"Refreshing {provider} model catalog…"
         if arg:
             return self.select_base_model(arg)
+        if not self.cfg.selectable_models():
+            return await self.cmd_connect("")
         self.app.open_models()
 
     async def cmd_plugins(self, arg):
@@ -996,32 +1108,30 @@ class Controller:
 
     async def refresh_catalog(self, provider):
         try:
-            from .providers import ModelCatalog
+            from .quick_connect import offered_models
 
-            records = await (self.transport or Transport()).discover(self.cfg.connection(provider))
-            catalog = dict(records)
+            conn = self.cfg.connection(provider)
+            async with asyncio.timeout(30):
+                records = await (self.transport or Transport()).discover(conn)
+            catalog = await asyncio.to_thread(offered_models, conn, records)
             if not catalog:
-                raise ValueError("Provider returned an empty model catalog")
+                raise ValueError("Provider returned no supported text models. Kept the saved catalog.")
             existing = {m.id for m in self.cfg.models if m.connection == provider}
-            for m in self.cfg.models:
-                if m.connection == provider:
-                    m.available = m.id in catalog
-            for name, limit in catalog.items():
-                if name not in existing:
-                    window = limit if type(limit) is int and limit >= 256 else 8192
-                    self.cfg.models.append(
-                        Model(provider, name, window=window, output=(
-                            records.output_limit(name, window, 1024) if isinstance(records, ModelCatalog)
-                            else min(1024, window // 4)
-                        ))
-                    )
-            self.cfg.save(self.store.home)
+            updated = [
+                replace(m, available=m.id in catalog) if m.connection == provider else m
+                for m in self.cfg.models
+            ]
+            updated.extend(model for name, model in catalog.items() if name not in existing)
+            replace(self.cfg, models=updated).save(self.store.home)
+            self.cfg.models = updated
             self.app.write(f"Refreshed {provider} model catalog", "/models")
             self.app.open_models()
         except httpx.TransportError as exc:
             self.app.write(f"Provider connection failed ({type(exc).__name__})", "/models")
         except (OSError, ValueError, ProviderError) as exc:
             self.app.write(clean(str(exc)), "/models")
+        except (KeyError, TypeError, AttributeError):
+            self.app.write("Unsupported catalog. Kept the saved models.", "/models")
 
     def select_base_model(self, ref, *, only=False):
         model = self.cfg.resolve_model(ref) if ref.casefold() != "auto" else None
@@ -1738,8 +1848,7 @@ class Controller:
 
     async def cmd_model(self, arg):
         if not arg:
-            self.app.open_models()
-            return
+            return await self.cmd_models("")
         args = arg.split()
         if args[0].casefold() == "auto" and len(args) == 1:
             return self.select_base_model("auto")

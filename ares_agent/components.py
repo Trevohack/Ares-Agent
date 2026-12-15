@@ -128,11 +128,18 @@ class PromptEditor(TextArea):
 
     def action_previous(self) -> None:
         if not self.terminal.move_suggestion(-1):
-            self.action_cursor_up()
+            if self.wrapped_document.location_to_offset(self.cursor_location).y == 0 and self.selection.is_empty and self.terminal.sent:
+                self.terminal.cycle_history(-1)
+            else:
+                self.action_cursor_up()
 
     def action_next(self) -> None:
         if not self.terminal.move_suggestion(1):
-            self.action_cursor_down()
+            row = self.wrapped_document.location_to_offset(self.cursor_location).y
+            if row == self.wrapped_document.height - 1 and self.selection.is_empty and self.terminal.pos < len(self.terminal.sent):
+                self.terminal.cycle_history(1)
+            else:
+                self.action_cursor_down()
 
     def action_dismiss_suggestions(self) -> None:
         self.terminal.hide_suggestions()

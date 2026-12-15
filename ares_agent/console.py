@@ -25,6 +25,7 @@ from textual.widgets import Button, Input, OptionList, RichLog, Static, TextArea
 from textual.widgets.option_list import Option
 
 from . import terminal_fx as fx
+from .agent_map import AgentMap
 from .apps import CATALOG as APPS
 from .changes import pending
 from .commands import arguments, fuzzy, suggest
@@ -48,7 +49,7 @@ FONT = {
     "T": ["#####", "  #  ", "  #  ", "  #  ", "  #  "],
 }
 HELMET = Path(__file__).with_name("helmet.txt").read_text(encoding="utf-8").splitlines()
-INPUT_HINT = "Enter send  ·  Tab complete  ·  @ files  ·  F5 rewind  ·  Ctrl+Q quit"
+INPUT_HINT = "Enter send · Tab complete · @ files · F5 rewind · F7 sidebar · Ctrl+Q quit"
 EMPTY_STATE: dict = {}
 PULSES = {
     "ARCHITECT": ("λ ", "/λ", "λ/", " λ"),
@@ -89,6 +90,7 @@ class Emblem(Static):
 class Terminal(App):
     CSS_PATH = "console.tcss"
     TITLE = "ARES AGENT"
+    COMMAND_PALETTE_BINDING = "ctrl+shift+p"
     BINDINGS = [
         ("ctrl+q", "quit", "Quit"),
         ("ctrl+k", "commands", "Commands"),
@@ -96,6 +98,8 @@ class Terminal(App):
         ("f3", "mission_files", "Mission files"),
         ("f4", "mission_agents", "Agents"),
         ("f5", "rewind", "Rewind"),
+        Binding("f7", "toggle_rail", "Toggle agent sidebar", priority=True),
+        Binding("f8", "agent_map", "Agent map", priority=True),
         Binding("escape", "escape_picker", "Close picker", priority=True),
     ]
 
@@ -105,6 +109,11 @@ class Terminal(App):
         self.options = []
         self.sent = []
         self.pos = 0
+        self.history_draft = None
+        self.sending_draft = None
+        self.rail_collapsed = False
+        self.map_open = False
+        self.map_focus = None
         self.last_display = None
         self.model_options = []
         self.reveals = deque()
@@ -142,7 +151,9 @@ class Terminal(App):
         with Horizontal(id="head"):
             yield Static("ARES AGENT", id="brandname")
             yield Static(id="product", markup=False)
+            yield Button("Connect", id="connect-provider")
             yield Button("F2 Sessions", id="session-picker")
+            yield Button("F8 Map", id="map-tab")
             yield Static(self.control.badge, id="badge")
         with Horizontal(id="mission-strip"):
             yield Static(id="mission-progress", markup=False)
@@ -195,6 +206,7 @@ class Terminal(App):
         with Horizontal(id="status-line"):
             yield Static(id="heartbeat", markup=False)
             yield Static(id="foot", markup=False)
+        yield AgentMap()
 
     def on_mount(self):
         self.query_one("#feed").display = False
@@ -208,6 +220,9 @@ class Terminal(App):
             self.query_one(f"#{widget}").display = False
         self.query_one("#budget-arc").tooltip = "Remaining mission allowance, including reservations"
         self.query_one("#session-picker").display = hasattr(self.control, "store")
+        self.query_one("#map-tab").tooltip = (
+            "Live handoffs · Tab or click to focus · Space resets · F8 or Esc returns"
+        )
         self.query_one("#prompt", PromptEditor).placeholder = "What are we building?"
         self.query_one("#prompt").focus()
         self.control.attach(self)
@@ -215,6 +230,8 @@ class Terminal(App):
         self.refresh_display()
 
     def dashboard(self, rows, providers, meta, previous):
+        cfg = getattr(self.control, "cfg", None)
+        self.query_one("#connect-provider").display = bool(cfg and not cfg.selectable_models())
         table = Table.grid(expand=True)
         for ratio in (1, 4, 3):
             table.add_column(ratio=ratio, overflow="ellipsis")
@@ -338,6 +355,8 @@ class Terminal(App):
         )
 
     async def decide(self, decision):
+        if self.map_open:
+            self.action_agent_map()
         reply = asyncio.get_running_loop().create_future()
         self.action_escape_picker()
         self.decision_request, self.decision_reply = decision, reply
@@ -362,7 +381,7 @@ class Terminal(App):
         picker = self.query_one("#decision-options", OptionList)
         picker.clear_options()
         picker.add_options(Option(Text(choice), id=str(i)) for i, choice in enumerate(choices))
-        picker.highlighted = len(choices) - 1
+        picker.highlighted = 0 if decision.choose_any and decision.start_first else len(choices) - 1
         menu.display = True
         self.query_one("#hints", Static).update(
             "↓ choices    Enter choose    Esc defer    Details shows full request"
@@ -423,6 +442,9 @@ class Terminal(App):
             return
         status, team, partial = self.control.display()
         revealed = self.reveal_preview()
+        if self.map_open:
+            self.query_one(AgentMap).paint()
+            return
         preview = partial or revealed
         role = getattr(self.control, "activity", lambda: "")()
         reduce = self.reduced_motion()
@@ -469,7 +491,7 @@ class Terminal(App):
         self.query_one("#foot", Static).update(status)
         self.query_one("#product", Static).update(Text(title, no_wrap=True, overflow="ellipsis"))
         rail = self.query_one("#rail")
-        rail.display = bool(team) and self.size.width >= 95 and self.query_one("#feed").display
+        rail.display = not self.rail_collapsed and bool(team) and self.size.width >= 95 and self.query_one("#feed").display
         self.query_one("#team", Static).update(team)
         live = self.query_one("#partial", Static)
         live.display = bool(preview)
@@ -545,7 +567,7 @@ class Terminal(App):
         heartbeat.update(Text(("───", "─╱╲─", "╱╲──", "──╱╲")[frame], style="#75cbc3" if frame else fx.STEEL))
         self.render_mission_graphics(state, mission, fresh, now, reduced)
         saver_ready = (
-            not reduced and now - self.last_input >= 300 and not role and not self.decision_request
+            not self.map_open and not reduced and now - self.last_input >= 300 and not role and not self.decision_request
             and len(self.screen_stack) == 1 and not getattr(self.control, "pending", None)
             and not any(task and not task.done() for task in (
                 getattr(self.control, "side", None), getattr(self.control, "tool_run", None)
@@ -574,8 +596,10 @@ class Terminal(App):
     def render_mission_graphics(self, state, mission, fresh, now, reduced):
         radar = self.query_one("#radar", Static)
         waterfall = self.query_one("#waterfall", Static)
-        radar.display = mission and self.size.width >= 105 and self.size.height >= 26
-        waterfall.display = radar.display and bool(state.get("usage"))
+        radar.display = not self.rail_collapsed and mission and self.size.width >= 105 and self.size.height >= 26
+        show_waterfall = radar.display and bool(state.get("usage"))
+        refresh_waterfall = show_waterfall and (fresh or not waterfall.display)
+        waterfall.display = show_waterfall
         if radar.display:
             recent = {name for name, stamp in self.touched.items() if now - stamp <= 15}
             paths = list(dict.fromkeys([*reversed(self.touched), *state["changes"], *(
@@ -584,7 +608,7 @@ class Terminal(App):
             paths.sort(key=lambda name: (-self.repairs[name], name not in recent))
             radar.update(fx.radar(paths, recent, self.repairs, 0 if reduced else now % 3 * 2.094,
                                   not reduced and int(now * 4) % 2 == 0))
-        if fresh and waterfall.display:
+        if refresh_waterfall:
             waterfall.update(fx.waterfall(state["usage"]))
         if fresh and state.get("usage"):
             call = state["usage"][-1]
@@ -630,10 +654,12 @@ class Terminal(App):
             affected = role.get("paths") or [name for name in state.get("changes", ()) if name in event.text]
             self.repairs.update(affected)
             self.damage()
-        if event.kind == Kind.ESCALATE and "cache" in event.text.casefold():
+        if not self.map_open and event.kind == Kind.ESCALATE and "cache" in event.text.casefold():
             self.notify(event.text, title="Cache", timeout=4)
 
     def damage(self, fatal=False):
+        if self.map_open:
+            return
         self.notify("Mission blocked" if fatal else "A check found an issue", title="Mission",
                     severity="error" if fatal else "warning", timeout=4)
         if self.reduced_motion():
@@ -817,6 +843,11 @@ class Terminal(App):
         except (ValueError, OSError) as exc:
             self.write(clean(str(exc)), "ATTENTION")
 
+    @on(Button.Pressed, "#connect-provider")
+    async def connect_provider(self):
+        if not self.decision_request:
+            await self.run_control_command("/connect")
+
     @on(Button.Pressed, "#mission-files")
     def action_mission_files(self):
         if len(self.screen_stack) != 1 or not getattr(self.control, "state", None):
@@ -886,6 +917,8 @@ class Terminal(App):
     def open_models(self):
         if self.decision_request:
             return
+        if self.map_open:
+            self.action_agent_map()
         cfg = self.control.cfg
         self.model_only = bool(cfg.only_model)
         self.query_one("#model-scope", Button).label = "One model" if self.model_only else "Team"
@@ -944,7 +977,34 @@ class Terminal(App):
         event.button.label = "One model" if self.model_only else "Team"
         self.query_one("#models-search").focus()
 
+    def action_toggle_rail(self):
+        if len(self.screen_stack) == 1 and not self.map_open:
+            self.rail_collapsed = not self.rail_collapsed
+            self.fx_frame = self.last_display = None
+            self.refresh_display()
+
+    @on(Button.Pressed, "#map-tab")
+    def action_agent_map(self):
+        if len(self.screen_stack) != 1 or self.decision_request:
+            return
+        tab = self.query_one(AgentMap)
+        self.map_open = not self.map_open
+        tab.display = self.map_open
+        if self.map_open:
+            self.map_focus = self.focused
+            tab.paint()
+            tab.focus()
+        else:
+            focus = self.map_focus
+            if not focus or not focus.is_mounted or not focus.display or focus.id == "map-tab":
+                focus = self.query_one(PromptEditor)
+            self.map_focus = None
+            focus.focus()
+
     def action_escape_picker(self):
+        if self.map_open:
+            self.action_agent_map()
+            return
         if self.decision_request:
             self.settle_decision()
             return
@@ -954,6 +1014,8 @@ class Terminal(App):
         self.query_one(PromptEditor).focus()
 
     def check_action(self, action, parameters):
+        if self.map_open and action not in {"agent_map", "escape_picker", "quit"}:
+            return False
         if action == "escape_picker" and len(self.screen_stack) > 1:
             return False
         return super().check_action(action, parameters)
@@ -1152,9 +1214,38 @@ class Terminal(App):
         self.query_one(PromptEditor).focus()
 
     def cycle_history(self, delta):
-        if self.sent:
-            self.pos = (self.pos + delta) % len(self.sent)
-            self.query_one(PromptEditor).load_text(self.sent[self.pos])
+        editor = self.query_one(PromptEditor)
+        if self.pos < len(self.sent) and editor.text != self.sent[self.pos]:
+            self.pos = len(self.sent)
+        target = max(0, min(len(self.sent), self.pos + delta))
+        if target == self.pos:
+            return
+        if self.pos == len(self.sent):
+            self.history_draft = (editor.text, editor.selection, editor.pastes.copy())
+        self.pos = target
+        if target == len(self.sent):
+            body, selection, pastes = self.history_draft
+            editor.pastes = pastes
+            editor.load_text(body)
+            editor.selection = selection
+            self.history_draft = None
+        else:
+            editor.pastes.clear()
+            editor.load_text(self.sent[target])
+            editor.move_cursor(editor.document.end)
+
+    def restore_draft(self, text):
+        editor = self.query_one(PromptEditor)
+        if editor.text:
+            return
+        if self.sending_draft:
+            body, selection, pastes = self.sending_draft
+            editor.pastes = pastes
+            editor.load_text(body)
+            editor.selection = selection
+        else:
+            editor.load_text(text)
+            editor.move_cursor(editor.document.end)
 
     async def submit_editor(self):
         editor = self.query_one(PromptEditor)
@@ -1167,16 +1258,22 @@ class Terminal(App):
                 severity="warning",
             )
             return
+        self.sending_draft = editor.text, editor.selection, editor.pastes.copy()
         editor.load_text("")
         editor.pastes.clear()
         self.sent = (self.sent + [clean(value)])[-50:]
         self.pos = len(self.sent)
+        self.history_draft = None
         self.last_pulse = monotonic() if value.startswith(("/tool ", "/apps ")) else self.last_pulse
         try:
             await self.control.submit(value)
             await self.sync_proposal()
         except Exception as exc:
+            if not value.startswith("/"):
+                self.restore_draft(value)
             self.write(clean(str(exc)), "ATTENTION")
+        finally:
+            self.sending_draft = None
 
     async def on_unmount(self):
         if self.file_refresh and not self.file_refresh.done():

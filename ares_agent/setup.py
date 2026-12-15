@@ -109,6 +109,7 @@ async def setup_codex(cfg, directory, *, device=False, model_ids=(), login_if_ne
             replace(
                 registered,
                 efforts=efforts,
+                available=True,
                 tier=tier,
                 quality=quality if registered.tier == "standard" else registered.quality,
                 window=65536 if registered.window == 32768 else registered.window,
@@ -130,14 +131,11 @@ async def setup_codex(cfg, directory, *, device=False, model_ids=(), login_if_ne
         models=registry,
         connections=[c for c in cfg.connections if c.name != "codex"]
         + [Connection("codex", "codex", CODEX_ENDPOINT, approved=True)],
-        preferred_provider="codex",
+        preferred_provider="codex", base_model="", only_model="",
     )
     update.save(directory)
-    cfg.models, cfg.connections, cfg.preferred_provider = (
-        update.models,
-        update.connections,
-        update.preferred_provider,
-    )
+    cfg.models, cfg.connections = update.models, update.connections
+    cfg.select_provider("codex")
     return selected
 
 
@@ -211,9 +209,9 @@ async def setup_google(
     return tuple(f"{name}/{model_id}" for model_id in selected)
 
 
-async def wizard(cfg, directory, transport=None):
+async def wizard(cfg, directory, transport=None, *, preset=None):
     print("ARES AGENT   /   PROVIDER SETUP\n" + "  ".join(("codex", "google", *PRESETS)))
-    preset = choose("Provider", "openai").lower()
+    preset = preset or choose("Provider", "openai").lower()
     if preset == "google":
         await google_wizard(cfg, directory)
         return

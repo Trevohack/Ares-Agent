@@ -42,6 +42,8 @@ class Decision:
     choices: tuple[str, ...] = ()
     freeform: bool = False
     choose_any: bool = False
+    # Only navigation menus may opt in. Approvals keep Cancel selected.
+    start_first: bool = False
 
 
 class Bus:

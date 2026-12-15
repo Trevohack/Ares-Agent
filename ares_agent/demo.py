@@ -60,6 +60,9 @@ class Demo:
         )
 
     async def submit(self, text):
+        if text == "/map":
+            self.app.action_agent_map()
+            return
         if text == "/png" or text.startswith("/png "):
             from .settings import home
 

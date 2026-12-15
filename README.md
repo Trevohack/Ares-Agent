@@ -11,7 +11,7 @@
   Coordinate specialist agents, route tasks across model providers, maintain project context, and review code changes through one terminal-based workflow.
 </p>
 
-<p align="center">   v0.10.2 · MIT License </p>
+<p align="center">   v0.10.3 · MIT License </p>
 
 <p align="center">   <a href="#install">Install</a> ·   <a href="#why-ares">Features</a> ·   <a href="#connect-your-models">Models</a> ·   <a href="#commands">Commands</a> ·   <a href="#terminal-preview">Preview</a> </p>
 
@@ -30,6 +30,27 @@ Ares is designed around the development project rather than isolated prompts. It
 - Flexible model providers: Connect hosted models, Ollama, or custom OpenAI-compatible model servers.
 
 - Developer-focused workflow: Work with skills, connected tools, terminal utilities, and project-specific context.
+
+## New in v0.10.3 · Live agent map
+
+Press **F8** or type `/map` during a mission. Animated arrows follow task dependencies. Gold lines connect lead code builders to the project, and the center ring fills as agents finish. Work continues while you watch. An approval request brings you back to the editor.
+
+![Six agents around the Nebula project with two builders running](assets/hive-map.png)
+
+Click a worker or press **Tab** to highlight its handoffs and see its file or status in the center. **Space** restores the overview. **F8** or **Esc** returns to your draft.
+
+<details>
+<summary>See the compact 80 × 24 view with the architect selected</summary>
+
+![Compact map highlighting the architect and its dependencies](assets/hive-map-small.png)
+
+</details>
+
+Both screenshots use simulated workers. Run `ares --demo`, submit a prompt and press **F8** to try it offline.
+
+- **F7** hides or restores the sidebar.
+- **Ctrl+P / Ctrl+N** browse recent prompts and restore your unfinished draft, including folded pastes.
+- **Ctrl+Shift+P** opens the command palette.
 
 ## Install
 
@@ -61,6 +82,8 @@ ares --demo
 On Linux, install your distribution's Python `venv` package if `python3 -m venv` reports that it is missing.
 
 ## Connect your models
+
+Use `/connect` for guided setup, or jump to `/connect codex`, `/connect google` or `/connect ollama`. Search a live catalog or choose a saved model offline. Use `/model auto` to restore team routing across approved providers.
 
 Run `ares setup` and choose a provider, confirm the endpoint, and enter the number or exact ID of each model you want available.
 

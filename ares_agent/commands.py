@@ -16,6 +16,7 @@ COMMANDS = [
         ("/status", "Project phase, blockers and usage"),
         ("/project", "Create and enter a new workspace folder", "<name>"),
         ("/models", "Choose a model or refresh a provider", "[refresh provider]"),
+        ("/connect", "Link a provider or select a saved connection for new missions", "[provider]"),
         ("/apps", "Connect GitHub or Gmail and choose what to read", "[list | connect | disconnect | ask | app]"),
         ("/plugins", "Browse or manage installed prompt plugins", "[list | install | show | enable | disable | source] [name]"),
         (
@@ -64,6 +65,7 @@ COMMANDS = [
         ("/workers", "Inspect active and queued HIVE workers"),
         ("/worker", "Inspect a specific worker by name or ID", "<name>"),
         ("/graph", "View the task dependency DAG"),
+        ("/map", "Toggle the live agent map (F8)"),
         ("/routing", "Explain model routing assignments", "[explain]"),
         ("/journal", "View the shared mission journal (uptonow.md)"),
         ("/parallel", "Inspect or configure mission worker concurrency", "[N]"),
@@ -127,6 +129,11 @@ def suggest(query: str) -> list[Command]:
 
 def arguments(command, completed, *, models=(), plugins=(), apps=()):
     first = completed[0] if completed else ""
+    if command == "/connect" and not completed:
+        from .settings import PRESETS
+
+        providers = [name.partition("/")[0] for name in models]
+        return tuple(dict.fromkeys([*providers, "codex", "google", *PRESETS]))
     if command == "/apps":
         if len(completed) == 1 and first in {"connect", "disconnect", "ask"}:
             return tuple(apps)

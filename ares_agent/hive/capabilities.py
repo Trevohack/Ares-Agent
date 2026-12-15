@@ -144,8 +144,10 @@ def _estimated_from_model(model: Model, conn: Connection | None) -> dict[str, fl
     }
 
     # Lightweight model-family adjustments (never assuming presence of any model)
+    # Match the size label as an ID segment. "gemini" itself ends in "mini".
+    mini = re.search(r"(?<![a-z0-9])mini(?![a-z0-9])", mid)
     if any(tok in mid for tok in ("hydrogen", "astra", "opus", "pro", "o3", "o4", "sonnet-4", "gpt-5", "gpt-6.2")):
-        if model.tier != "fast" and "mini" not in mid and "luna" not in mid and "flash" not in mid and "carbon" not in mid:
+        if model.tier != "fast" and not mini and "luna" not in mid and "flash" not in mid and "carbon" not in mid:
             est["general_reasoning"] = max(est["general_reasoning"], 0.85)
             est["software_architecture"] = max(est["software_architecture"], 0.86)
             est["webgl_shaders"] = max(est["webgl_shaders"], 0.80)
@@ -157,7 +159,7 @@ def _estimated_from_model(model: Model, conn: Connection | None) -> dict[str, fl
     if any(tok in mid for tok in ("fable", "creative", "design")):
         est["creative_design"] = max(est["creative_design"], 0.86)
         est["frontend_development"] = max(est["frontend_development"], 0.84)
-    if any(tok in mid for tok in ("mini", "nano", "haiku", "flash", "carbon", "luna", "local", "small")):
+    if mini or any(tok in mid for tok in ("nano", "haiku", "flash", "carbon", "luna", "local", "small")):
         # Economical/fast models get penalized on frontier tasks regardless of large context windows
         est["software_architecture"] = min(est["software_architecture"], 0.62)
         est["webgl_shaders"] = min(est["webgl_shaders"], 0.48)
@@ -166,6 +168,11 @@ def _estimated_from_model(model: Model, conn: Connection | None) -> dict[str, fl
     if conn and conn.protocol in {"gemini", "vertex-gemini"} and gemini_thinking_levels(model.id):
         est["structured_output"] = max(est["structured_output"], 0.85)
     return {k: max(0.0, min(1.0, v)) for k, v in est.items()}
+
+
+def lead_capable(model: Model) -> bool:
+    """Estimate a lead builder for display when discovery supplied no specific tier."""
+    return model.quality >= 4 or _estimated_from_model(model, None)["software_architecture"] >= 0.8
 
 
 class ModelCapabilityRegistry:
