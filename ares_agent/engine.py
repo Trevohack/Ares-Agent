@@ -187,7 +187,7 @@ DIRECTIVES = {
     "ARCHITECT": "Write a concise implementation contract with decisions, interfaces and acceptance checks. When there are independent deliverables, return JSON with summary (contract text) and work_items (objects with title and paths, an array of exact relative output paths). Each path belongs to exactly one item. Otherwise return the contract as prose.",
     "SPECIALIST": "Independently review the implementation contract for risks and edge cases. Return concise advice.",
     "BUILDER": "Return requested code in files as workspace-relative paths and complete file contents. Ares creates parent folders. If owned_paths is present, restrict changes to those paths. Include summary and implemented requirement IDs. Use read for existing source files. Use delete for exact paths to existing files that need removal. Propose full content for new or missing_sources paths.",
-    "REPAIR": "Return corrected files with workspace-relative paths and full contents. Return summary, optional delete (existing paths to remove), read (needed paths) or implemented IDs.",
+    "REPAIR": "Correct the findings within the original scope. Patch proposed_changes using staged_sha256[path] or staged_sources[path].sha256. Use the full staged file hash even for line ranges. Alternatively return complete corrected files. Read only missing workspace-relative sources. Include summary and implemented IDs.",
     "REVIEWER": "Review staged changes against requirements. Return JSON summary and findings (blocking defects; [] if clear). proposed_changes contains the actual staged diffs. A diff from /dev/null shows the entire new file unless listed in truncated_diffs. staged_sources contains the requested file text. These files are published after review. Set read to [] when finished.",
     "ASSISTANT": "Answer the user directly.",
 }
@@ -1376,10 +1376,12 @@ class Engine:
                             if not corrected_reads and i < turns - 1:
                                 corrected_reads = True
                                 feedback = (
-                                    "Use the source already delivered. For unavailable_sources, use other "
-                                    "workspace paths or proceed with the brief. Create missing_sources only if "
+                                    "Use the delivered source. For partial files request a missing path#L1-L80 "
+                                    "range. Skip unavailable external paths. Create missing_sources only if "
                                     "the brief requires them. Ask the user only if a missing input is essential."
                                 )
+                                if effective == "REPAIR":
+                                    feedback += " Use staged_sources[path].sha256 for patches or submit full files."
                                 continue
                             reason = "Repeated source request after correction: " + ", ".join(paths)
                             await self.record_result_error(pid, role, body, reason)
@@ -2619,7 +2621,8 @@ class Engine:
                 pid,
                 Kind.CONTEXT,
                 role,
-                f"{len(hashes)} complete sources · {len(context.encode()):,} payload bytes · {size:,} token reservation estimate",
+                f"{len(hashes)} complete disk sources · {parts['staged_reads']} staged reads · "
+                f"{parts['diffs']} diffs · {len(context.encode()):,} payload bytes · {size:,} token reservation estimate",
             )
             def record_model(st):
                 st["tasks"][role].update(model=m.ref, routing_focus=focus)

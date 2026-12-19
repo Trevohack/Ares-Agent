@@ -32,6 +32,8 @@ def payload_parts(system, context, schema=None):
         "fixed_bytes": len(system.encode()) + (len(compact_json(schema).encode()) if schema else 0),
         "task_bytes": fresh_bytes,
         "history_bytes": max(0, len(context.encode()) - fresh_bytes),
+        "staged_reads": len(payload.get("staged_sources", {})),
+        "diffs": len(payload.get("proposed_changes", {})),
     }
 
 

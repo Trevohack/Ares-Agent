@@ -11,7 +11,7 @@
   Coordinate specialist agents, route tasks across model providers, maintain project context, and review code changes through one terminal-based workflow.
 </p>
 
-<p align="center">   v0.10.3 · MIT License </p>
+<p align="center">   v0.10.4 · MIT License </p>
 
 <p align="center">   <a href="#install">Install</a> ·   <a href="#why-ares">Features</a> ·   <a href="#connect-your-models">Models</a> ·   <a href="#commands">Commands</a> ·   <a href="#terminal-preview">Preview</a> </p>
 
@@ -31,7 +31,11 @@ Ares is designed around the development project rather than isolated prompts. It
 
 - Developer-focused workflow: Work with skills, connected tools, terminal utilities, and project-specific context.
 
-## New in v0.10.3 · Live agent map
+## New in v0.10.4 · Repairing staged files
+
+Repair agents can now read the latest staged version of a file, even before it reaches your workspace. When enough context is available, Ares includes the file hash with the diff so the agent can submit a targeted patch on its first turn. Context events now count staged reads, disk reads and diffs separately.
+
+## v0.10.3 · Live agent map
 
 Press **F8** or type `/map` during a mission. Animated arrows follow task dependencies. Gold lines connect lead code builders to the project, and the center ring fills as agents finish. Work continues while you watch. An approval request brings you back to the editor.
 

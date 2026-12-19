@@ -473,14 +473,15 @@ class ContextBroker:
             for name, change in state["changes"].items()
             if reviewing and (not t.get("paths") or name in t["paths"])
         }
-        # On an explicit read, show new files as the actual staged source. The
-        # initial unified diff is an equivalent view, but repeating it can leave
-        # a reviewer waiting for files which are deliberately absent on disk.
-        if role == "REVIEWER" or role.startswith("CHECK-"):
+        # A repair edits the staged version, even when the file also exists
+        # on disk. An explicit read must supply that text and its patch digest.
+        # Reviewers still need the original diff for existing files.
+        repairing = role.startswith("REPAIR")
+        if reviewing:
             for name in ask:
-                if name in diffs and Path(name).name != "package-lock.json":
+                if name in diffs and (repairing or Path(name).name != "package-lock.json"):
                     change = state["changes"][name]
-                    if "before" in change and change["before"] is None and change["after"] is not None:
+                    if repairing or ("before" in change and change["before"] is None and change["after"] is not None):
                         del diffs[name]
         requested_diffs = {name: diffs[name] for name in ask if name in diffs}
         staged = {}
@@ -626,6 +627,18 @@ class ContextBroker:
             cache=cache,
             query=query,
         )
+        # Let a repair patch a visible hunk on the first turn. Keep file
+        # contents ahead of optional hashes when the context is tight.
+        if repairing and fixed.get("proposed_changes"):
+            visible = fixed["proposed_changes"]
+            candidates = sorted(visible, key=lambda name: name not in t.get("repair_findings", ""))
+            staged_hashes = {}
+            for name in candidates[:12]:
+                change = state["changes"][name]
+                if visible[name] and change.get("after") is not None:
+                    staged_hashes[name] = digest(change["after"].encode())
+            if staged_hashes and json_size(fixed) + json_size({"staged_sha256": staged_hashes}) + 1 <= limit:
+                fixed["staged_sha256"] = staged_hashes
         changed = set()
         if not orienting and (root / ".git").exists():
             try:
